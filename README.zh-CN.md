@@ -42,12 +42,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-1-chatgpt-zh.webp" width="580" alt="演示动图：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 刷新 Antigravity 后，在原生模型选择器里直接选到 Codex 模型" />
-      </td>
       <td width="34%">
         <h3>一键登录 ChatGPT</h3>
         <p>浏览器一键授权，Codex 模型和实时额度直接出现在原生选择器里。</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-1-chatgpt-zh.webp" width="580" alt="演示动图：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 刷新 Antigravity 后，在原生模型选择器里直接选到 Codex 模型" />
       </td>
     </tr>
   </tbody>
@@ -70,12 +70,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-3-ollama-zh.webp" width="580" alt="演示动图：在 Settings 填入 Ollama Cloud API Key，查看套餐与充值余额以及默认开启的 4 款精选模型，按 Command+R 刷新后全部出现在原生模型选择器里" />
-      </td>
       <td width="34%">
         <h3>接入 Ollama Cloud</h3>
         <p>填入 API Key，实时看套餐与充值余额，开箱即用 4 款精选模型。</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-3-ollama-zh.webp" width="580" alt="演示动图：在 Settings 填入 Ollama Cloud API Key，查看套餐与充值余额以及默认开启的 4 款精选模型，按 Command+R 刷新后全部出现在原生模型选择器里" />
       </td>
     </tr>
   </tbody>
@@ -98,12 +98,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage-zh.webp" width="580" alt="演示动图：打开 Usage 标签页，高亮展示 7 天 / 30 天按官网价折算的费用、缓存省下的开销，以及按服务商 / 项目 / 模型拆解" />
-      </td>
       <td width="34%">
         <h3>在 Usage 看估算费用与省了多少</h3>
         <p>按 7 天 / 30 天查看按官网价折算的费用、缓存省下的开销，并按服务商 / 项目 / 模型拆解。</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage-zh.webp" width="580" alt="演示动图：打开 Usage 标签页，高亮展示 7 天 / 30 天按官网价折算的费用、缓存省下的开销，以及按服务商 / 项目 / 模型拆解" />
       </td>
     </tr>
   </tbody>
@@ -126,12 +126,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp" width="580" alt="演示动图：在终端运行 agyc，通过 /model 选择 DeepSeek V4.1 Flash (OpenCode Go) (High)，共享本地代理直接对话且无需修改 shell 配置" />
-      </td>
       <td width="34%">
         <h3>在终端直接使用 <code>agyc</code></h3>
         <p>用 <code>agyc</code> 代替 <code>agy</code>，直接在 CLI 里选用 OpenCode Go 的 DeepSeek V4.1 Flash，无需修改 shell 配置。</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp" width="580" alt="演示动图：在终端运行 agyc，通过 /model 选择 DeepSeek V4.1 Flash (OpenCode Go) (High)，共享本地代理直接对话且无需修改 shell 配置" />
       </td>
     </tr>
   </tbody>

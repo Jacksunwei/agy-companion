@@ -42,12 +42,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
-      </td>
       <td width="34%">
         <h3>Sign in with ChatGPT</h3>
         <p>One-click OAuth, live limits, and Codex models in your picker.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
       </td>
     </tr>
   </tbody>
@@ -70,12 +70,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="580" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
-      </td>
       <td width="34%">
         <h3>Connect Ollama Cloud</h3>
         <p>Paste your API key to unlock 4 curated models and live balance.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="580" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
       </td>
     </tr>
   </tbody>
@@ -98,12 +98,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards" />
-      </td>
       <td width="34%">
         <h3>Track nominal cost in Usage</h3>
         <p>7d / 30d nominal cost, cache savings, and Provider / Project / Model breakdowns.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards" />
       </td>
     </tr>
   </tbody>
@@ -126,12 +126,12 @@
 <table>
   <tbody>
     <tr valign="middle">
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp" width="580" alt="Animated demo: running agyc in the terminal, selecting DeepSeek V4.1 Flash (OpenCode Go) (High) with /model, and chatting over the shared local proxy with zero shell RC edits" />
-      </td>
       <td width="34%">
         <h3>Use <code>agyc</code> in your terminal</h3>
         <p>Run <code>agyc</code> instead of <code>agy</code> to pick OpenCode Go's DeepSeek V4.1 Flash right in the CLI — zero shell config edits.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp" width="580" alt="Animated demo: running agyc in the terminal, selecting DeepSeek V4.1 Flash (OpenCode Go) (High) with /model, and chatting over the shared local proxy with zero shell RC edits" />
       </td>
     </tr>
   </tbody>
