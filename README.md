@@ -145,6 +145,19 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-8-agyc-hub.webp" width="580" alt="Animated demo: opening the agyc --hub browser Web UI, picking DeepSeek V4.1 Flash (OpenCode Go) High in the native model selector, and receiving a live response" />
       </td>
     </tr>
+    <tr valign="middle">
+      <td width="34%">
+        <h3>Use <code>agyc</code> inside<br />Orca</h3>
+        <ul>
+          <li>Set Antigravity Command to<br /><code>~/.local/bin/agyc</code></li>
+          <li>Filter &amp; pick OpenCode Go models live</li>
+          <li>Shares local proxy across worktrees</li>
+        </ul>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/a756cb729d3e23f81719d1c535ebce66645d325d/demo-9-orca-agyc.webp" width="580" alt="Animated demo: configuring Orca Settings -> Agents -> Antigravity to use ~/.local/bin/agyc, opening a fresh session, selecting DeepSeek V4.1 Flash (OpenCode Go), and streaming a live response" />
+      </td>
+    </tr>
   </tbody>
 </table>
 
@@ -203,12 +216,6 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 2. **Open the panel** — Click **Page menu → Plugins → Antigravity Companion** (or open **Plugins** in the left sidebar), or run `agy-companion ui` in a browser.
 3. **Connect a provider** — Sign in with **ChatGPT** or paste an API key for **OpenCode Go**, **Ollama Cloud**, **OpenRouter**, or **Gemini API** (or toggle **Ollama Local** with no key). Built-in Antigravity models are tracked automatically in **Monitor** & **Usage**.
 4. **Reload & pick a model** — Press `⌘R` (`Ctrl+R` on Linux/Windows) to refresh the model picker, choose any enabled model, or run `/lead-worker` to delegate coding/test loops to parallel Worker sessions.
-
-### Using with Orca
-
-If you run `agy` inside [Orca](https://orca.dev/), open **Settings → Agents → Antigravity** and set **Command** to `agyc` (or `~/.local/bin/agyc` on macOS/Linux so GUI-launched Orca finds it without shell `PATH` hooks). All arguments and parallel worktree tabs pass straight through to `agy` while sharing the local proxy.
-
-<img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/dba86ee4c9bbf1a939904e3cb74a9d073c55aed8/orca-agyc-config.png" width="640" alt="Orca Settings -> Agents -> Antigravity configured with ~/.local/bin/agyc as the Command" />
 
 ---
 
