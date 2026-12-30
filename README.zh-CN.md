@@ -204,6 +204,12 @@ uvx --refresh agy-companion install
 3. **按需接入账号** — 一键登录 **ChatGPT**，或者填入 **OpenCode Go**、**Ollama Cloud**、**OpenRouter**、**Gemini API** 的 Key（**本地 Ollama** 直接开开关就行，不用 Key）。Antigravity 内置模型不用配置，装上就会自动出现在 **Monitor** 和 **Usage** 里。
 4. **刷新开用** — 按 `⌘R`（Linux/Windows 按 `Ctrl+R`）刷新模型选择器就能切换任意已开启的模型；想省主模型额度，输入 `/lead-worker` 就能拉起 Worker 会话并行写代码、跑测试。
 
+### 在 Orca 中使用
+
+如果你在 [Orca](https://orca.dev/) 里跑 `agy`，打开 **Settings → Agents → Antigravity**，把 **Command** 改为 `agyc`（macOS/Linux 建议填 `~/.local/bin/agyc`，避免 GUI 启动时 `PATH` 不含 `~/.local/bin`）。所有启动参数和多 worktree 并行会话都会原样透传给 `agy` 并共享本地代理。
+
+<img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/dba86ee4c9bbf1a939904e3cb74a9d073c55aed8/orca-agyc-config.png" width="640" alt="Orca Settings -> Agents -> Antigravity 中将 Command 设为 ~/.local/bin/agyc 的配置截图" />
+
 ---
 
 ## 目前支持的功能与服务商

@@ -204,6 +204,12 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 3. **Connect a provider** — Sign in with **ChatGPT** or paste an API key for **OpenCode Go**, **Ollama Cloud**, **OpenRouter**, or **Gemini API** (or toggle **Ollama Local** with no key). Built-in Antigravity models are tracked automatically in **Monitor** & **Usage**.
 4. **Reload & pick a model** — Press `⌘R` (`Ctrl+R` on Linux/Windows) to refresh the model picker, choose any enabled model, or run `/lead-worker` to delegate coding/test loops to parallel Worker sessions.
 
+### Using with Orca
+
+If you run `agy` inside [Orca](https://orca.dev/), open **Settings → Agents → Antigravity** and set **Command** to `agyc` (or `~/.local/bin/agyc` on macOS/Linux so GUI-launched Orca finds it without shell `PATH` hooks). All arguments and parallel worktree tabs pass straight through to `agy` while sharing the local proxy.
+
+<img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/dba86ee4c9bbf1a939904e3cb74a9d073c55aed8/orca-agyc-config.png" width="640" alt="Orca Settings -> Agents -> Antigravity configured with ~/.local/bin/agyc as the Command" />
+
 ---
 
 ## What Works Today
