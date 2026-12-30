@@ -134,11 +134,11 @@
     </tr>
     <tr valign="middle">
       <td width="34%">
-        <h3>Launch Web UI with <code>agyc --hub</code></h3>
+        <h3>Launch Web UI with<br /><code>agyc --hub</code></h3>
         <ul>
           <li>Launch Antigravity Web UI in browser</li>
           <li>Native picker with OpenCode Go models</li>
-          <li>Configure providers via <code>agy-companion ui</code></li>
+          <li>Configure providers via<br /><code>agy-companion ui</code></li>
         </ul>
       </td>
       <td width="66%">

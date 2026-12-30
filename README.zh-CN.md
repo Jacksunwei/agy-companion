@@ -134,11 +134,11 @@
     </tr>
     <tr valign="middle">
       <td width="34%">
-        <h3>用 <code>agyc --hub</code> 启动浏览器 Web UI</h3>
+        <h3>用 <code>agyc --hub</code><br />启动浏览器 Web UI</h3>
         <ul>
           <li>在浏览器打开 Antigravity Web UI</li>
           <li>原生选择器直接用外部模型</li>
-          <li>用 <code>agy-companion ui</code> 管理服务商与模型</li>
+          <li>用 <code>agy-companion ui</code><br />管理服务商与模型</li>
         </ul>
       </td>
       <td width="66%">
