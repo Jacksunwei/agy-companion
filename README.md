@@ -54,11 +54,6 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
       </td>
     </tr>
-  </tbody>
-</table>
-
-<table>
-  <tbody>
     <tr valign="middle">
       <td width="34%">
         <h3>Connect OpenCode Go</h3>
@@ -72,11 +67,6 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="580" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
       </td>
     </tr>
-  </tbody>
-</table>
-
-<table>
-  <tbody>
     <tr valign="middle">
       <td width="34%">
         <h3>Connect Ollama Cloud</h3>
@@ -90,11 +80,6 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="580" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
       </td>
     </tr>
-  </tbody>
-</table>
-
-<table>
-  <tbody>
     <tr valign="middle">
       <td width="34%">
         <h3>Delegate with <code>/lead-worker</code></h3>
@@ -108,11 +93,6 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-4-lead-worker.webp" width="580" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
       </td>
     </tr>
-  </tbody>
-</table>
-
-<table>
-  <tbody>
     <tr valign="middle">
       <td width="34%">
         <h3>Track nominal cost in Usage</h3>
@@ -126,11 +106,6 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards" />
       </td>
     </tr>
-  </tbody>
-</table>
-
-<table>
-  <tbody>
     <tr valign="middle">
       <td width="34%">
         <h3>Inspect token usage &amp; cache hits</h3>
@@ -144,11 +119,6 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-6-tokens.webp" width="580" alt="Animated demo: switching to Token usage inside the Usage tab to inspect 7-day and 30-day token volume, 89% cache hits, and per-model token breakdown" />
       </td>
     </tr>
-  </tbody>
-</table>
-
-<table>
-  <tbody>
     <tr valign="middle">
       <td width="34%">
         <h3>Use <code>agyc</code> in your terminal</h3>
@@ -162,11 +132,6 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp" width="580" alt="Animated demo: running agyc in the terminal, selecting DeepSeek V4.1 Flash (OpenCode Go) (High) with /model, and chatting over the shared local proxy with zero shell RC edits" />
       </td>
     </tr>
-  </tbody>
-</table>
-
-<table>
-  <tbody>
     <tr valign="middle">
       <td width="34%">
         <h3>Launch Web UI with <code>agyc --hub</code></h3>
