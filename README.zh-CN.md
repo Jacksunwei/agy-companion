@@ -145,6 +145,19 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-8-agyc-hub.webp" width="580" alt="演示动图：在 agyc --hub 浏览器 Web UI 的原生模型选择器中选用 DeepSeek V4.1 Flash (OpenCode Go) High 并实时流式对话" />
       </td>
     </tr>
+    <tr valign="middle">
+      <td width="34%">
+        <h3>在 Orca 中使用 <code>agyc</code></h3>
+        <ul>
+          <li>把 Antigravity Command 设为<br /><code>~/.local/bin/agyc</code></li>
+          <li>直接选用在 <code>agy-companion ui</code><br />里配置的任意模型</li>
+          <li>多 worktree 共享同一个本地代理</li>
+        </ul>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/a756cb729d3e23f81719d1c535ebce66645d325d/demo-9-orca-agyc-zh.webp" width="580" alt="演示动图：在 Orca Settings -> Agents -> Antigravity 将 Command 设为 ~/.local/bin/agyc，开启全新会话，筛选选中 DeepSeek V4.1 Flash (OpenCode Go) 并实时流式回复" />
+      </td>
+    </tr>
   </tbody>
 </table>
 
@@ -203,12 +216,6 @@ uvx --refresh agy-companion install
 2. **打开侧边面板** — 点顶部 **页面菜单 → Plugins → Antigravity Companion**（或在左侧栏进 **Plugins**），或在终端运行 `agy-companion ui`。
 3. **按需接入账号** — 一键登录 **ChatGPT**，或者填入 **OpenCode Go**、**Ollama Cloud**、**OpenRouter**、**Gemini API** 的 Key（**本地 Ollama** 直接开开关就行，不用 Key）。Antigravity 内置模型不用配置，装上就会自动出现在 **Monitor** 和 **Usage** 里。
 4. **刷新开用** — 按 `⌘R`（Linux/Windows 按 `Ctrl+R`）刷新模型选择器就能切换任意已开启的模型；想省主模型额度，输入 `/lead-worker` 就能拉起 Worker 会话并行写代码、跑测试。
-
-### 在 Orca 中使用
-
-如果你在 [Orca](https://orca.dev/) 里跑 `agy`，打开 **Settings → Agents → Antigravity**，把 **Command** 改为 `agyc`（macOS/Linux 建议填 `~/.local/bin/agyc`，避免 GUI 启动时 `PATH` 不含 `~/.local/bin`）。所有启动参数和多 worktree 并行会话都会原样透传给 `agy` 并共享本地代理。
-
-<img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/dba86ee4c9bbf1a939904e3cb74a9d073c55aed8/orca-agyc-config.png" width="640" alt="Orca Settings -> Agents -> Antigravity 中将 Command 设为 ~/.local/bin/agyc 的配置截图" />
 
 ---
 
