@@ -44,7 +44,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Sign in with ChatGPT</h3>
-        <p>One-click OAuth, live limits, and Codex models in your picker.</p>
+        <ul>
+          <li>One-click browser OAuth</li>
+          <li>Codex models in the native picker</li>
+          <li>Live rate-limit tracking</li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
@@ -58,7 +62,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Connect OpenCode Go</h3>
-        <p>Paste your API key for the live catalog and rolling limits.</p>
+        <ul>
+          <li>Paste API key to connect</li>
+          <li>Live synced model catalog</li>
+          <li>5h / weekly / monthly limits</li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="580" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
@@ -72,7 +80,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Connect Ollama Cloud</h3>
-        <p>Paste your API key to unlock 4 curated models and live balance.</p>
+        <ul>
+          <li>Paste API key to connect</li>
+          <li>4 curated models out of the box</li>
+          <li>Live plan &amp; top-up balance</li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="580" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
@@ -86,7 +98,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Delegate with <code>/lead-worker</code></h3>
-        <p>Check live quotas and spawn parallel UI &amp; backend Worker sessions.</p>
+        <ul>
+          <li>Check live quotas before delegating</li>
+          <li>Assign tasks to cost-effective models</li>
+          <li>Spawn parallel Worker sessions</li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-4-lead-worker.webp" width="580" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
@@ -100,7 +116,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Track nominal cost in Usage</h3>
-        <p>7d / 30d nominal cost, cache savings, and Provider / Project / Model breakdowns.</p>
+        <ul>
+          <li>7d / 30d nominal cost</li>
+          <li>Prompt-cache cost savings</li>
+          <li>Provider / Project / Model breakdown</li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards" />
@@ -114,7 +134,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Inspect token usage &amp; cache hits</h3>
-        <p>7d / 30d token volume, prompt-cache hit rate, and per-model breakdown.</p>
+        <ul>
+          <li>7d / 30d total token volume</li>
+          <li>Prompt-cache hit rate</li>
+          <li>Per-model token breakdown</li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-6-tokens.webp" width="580" alt="Animated demo: switching to Token usage inside the Usage tab to inspect 7-day and 30-day token volume, 89% cache hits, and per-model token breakdown" />
@@ -128,7 +152,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Use <code>agyc</code> in your terminal</h3>
-        <p>Run <code>agyc</code> instead of <code>agy</code> to pick OpenCode Go's DeepSeek V4.1 Flash right in the CLI — zero shell config edits.</p>
+        <ul>
+          <li>Drop-in <code>agyc</code> wrapper for <code>agy</code></li>
+          <li>Pick OpenCode Go models via <code>/model</code></li>
+          <li>Zero shell RC edits</li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp" width="580" alt="Animated demo: running agyc in the terminal, selecting DeepSeek V4.1 Flash (OpenCode Go) (High) with /model, and chatting over the shared local proxy with zero shell RC edits" />
@@ -142,7 +170,11 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Launch Web UI with <code>agyc --hub</code></h3>
-        <p>Start the browser UI with OpenCode Go's DeepSeek V4.1 Flash, and run <code>agy-companion ui</code> to configure models and providers.</p>
+        <ul>
+          <li>Launch Antigravity Web UI in browser</li>
+          <li>Native picker with OpenCode Go models</li>
+          <li>Configure providers via <code>agy-companion ui</code></li>
+        </ul>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-8-agyc-hub.webp" width="580" alt="Animated demo: opening the agyc --hub browser Web UI, picking DeepSeek V4.1 Flash (OpenCode Go) High in the native model selector, and receiving a live response" />
