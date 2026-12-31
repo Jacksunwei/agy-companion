@@ -410,11 +410,11 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   });
 
   provGroup.append(
-    geminiRow.button,
     codexRow.button,
-    ollamaRow.button,
-    openRouterRow.button,
     openCodeGoRow.button,
+    ollamaRow.button,
+    geminiRow.button,
+    openRouterRow.button,
   );
   provSec.append(provGroup);
 

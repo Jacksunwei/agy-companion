@@ -156,6 +156,17 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     for (const key of rowKeys) {
       assert.ok(master.querySelector(`[data-settings-row="${key}"]`), `Expected Master row ${key}`);
     }
+    const providerOrder = master
+      .querySelectorAll(".master-sec")[1]
+      ?.querySelectorAll("[data-settings-row]")
+      .map((node) => node.getAttribute("data-settings-row"));
+    assert.deepEqual(providerOrder, [
+      "codex",
+      "opencode-go",
+      "ollama",
+      "gemini",
+      "openrouter",
+    ]);
     assert.equal(master.querySelector('[data-settings-row="advanced-plan"]'), null);
     assert.equal(master.querySelector('[data-settings-row="advanced-proxy"]'), null);
     assert.equal(master.querySelector('[data-settings-row="ollama-local"]'), null, "Ollama Local must be unified inside ollama row");
