@@ -238,7 +238,17 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     const active = loadActiveSnapshot();
 
     view.update(makeState({ snapshot: active }));
-    root.querySelector('[data-settings-row="advanced-plan"]')!.click();
+    // Auto-check for updates lives solely on Level-1 Master (not duplicated inside Level-2 Advanced)
+    const masterAutoRow = root.querySelector('[data-settings-row="auto-check-updates"]')!;
+    const autoSwitch = masterAutoRow.querySelector('button[role="switch"]')!;
+    assert.ok(autoSwitch);
+    assert.equal(autoSwitch.getAttribute("aria-label"), "Auto-check for updates");
+    assert.equal(autoSwitch.getAttribute("aria-checked"), "true");
+    assert.equal(autoSwitch.disabled, false);
+    autoSwitch.click();
+    assert.equal(calls.at(-1), "autoCheckUpdates:false");
+
+    root.querySelector('[data-settings-row="advanced"]')!.click();
     const advDetails = root.querySelector("details.adv-details")!;
     assert.equal(advDetails.open, true);
     assert.equal(advDetails.classList.contains("is-detail-flat"), true);
@@ -271,19 +281,10 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     planRadios[1].dispatchEvent(new FakeEvent("change", { bubbles: true }));
     assert.equal(calls.at(-1), "plan:personal");
 
-    // Auto-check for updates single-row toggle switch (between Antigravity plan and Local proxy)
+    // Duplicate Auto-check for updates row inside Level-2 Advanced stays hidden
     const updatesWrap = root.querySelector(".updates-ctrl-wrap")!;
     assert.ok(updatesWrap);
-    assert.equal(updatesWrap.hidden, false);
-    assert.equal(updatesWrap.querySelector("h3.sec-t")?.textContent, "Auto-check for updates");
-    assert.equal(updatesWrap.querySelector(".opt-sub")?.textContent, "Checks hourly while running");
-    const autoSwitch = updatesWrap.querySelector('button[role="switch"]')!;
-    assert.ok(autoSwitch);
-    assert.equal(autoSwitch.getAttribute("aria-label"), "Auto-check for updates");
-    assert.equal(autoSwitch.getAttribute("aria-checked"), "true");
-    assert.equal(autoSwitch.disabled, false);
-    autoSwitch.click();
-    assert.equal(calls.at(-1), "autoCheckUpdates:false");
+    assert.equal(updatesWrap.hidden, true);
 
     // User opt-out (auto_check_enabled: false, not env-disabled) flips switch off while keeping it interactive
     view.update(
@@ -312,7 +313,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     );
     assert.equal(autoSwitch.getAttribute("aria-checked"), "false");
     assert.equal(autoSwitch.disabled, false);
-    assert.equal(updatesWrap.querySelector(".opt-sub")?.textContent, "Checks hourly while running");
+    assert.equal(masterAutoRow.querySelector(".opt-sub")?.hidden, true);
     autoSwitch.click();
     assert.equal(calls.at(-1), "autoCheckUpdates:true");
 
@@ -343,7 +344,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(autoSwitch.getAttribute("aria-checked"), "false");
     assert.equal(autoSwitch.disabled, true);
     assert.equal(
-      updatesWrap.querySelector(".opt-sub")?.textContent,
+      masterAutoRow.querySelector(".opt-sub")?.textContent,
       "Disabled by environment variable",
     );
 
@@ -435,9 +436,10 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     recheckBtn.click();
     assert.equal(calls.at(-1), "recheck");
 
-    // Windows hides Local proxy section, keeps Auto-check switch visible, and updates hint to "Plan · Updates"
+    // Windows hides Local proxy section, keeps Level-1 Auto-check switch visible (and Level-2 duplicate hidden)
     view.update(makeState({ snapshot: { ...active, platform: "windows" } }));
-    assert.equal(updatesWrap.hidden, false);
+    assert.equal(masterAutoRow.hidden, false);
+    assert.equal(updatesWrap.hidden, true);
     assert.equal(proxyWrap.hidden, true);
     assert.equal(root.querySelector(".adv-hint")?.textContent, "Plan \u00b7 Updates");
 

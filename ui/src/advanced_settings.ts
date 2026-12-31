@@ -227,7 +227,8 @@ export function createAdvancedSettingsSection(
       }
     }
 
-    // Auto-check for updates toggle (all OSes)
+    // Auto-check for updates toggle (hidden in Detail mode where Level 1 owns this switch)
+    updatesWrap.hidden = forceOpenMode;
     const updateSnap = snap?.update ?? null;
     const envDisabled =
       updateSnap?.auto_check_disabled_by_env === true ||
@@ -342,6 +343,7 @@ export function createAdvancedSettingsSection(
     setForceOpen: (forceOpen: boolean) => {
       forceOpenMode = forceOpen;
       advDetails.classList.toggle("is-detail-flat", forceOpen);
+      updatesWrap.hidden = forceOpen;
       if (forceOpen) {
         advDetails.open = true;
       }

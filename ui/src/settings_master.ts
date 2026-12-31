@@ -10,7 +10,6 @@ import { MAX_CUSTOM_ENDPOINTS } from "./custom_endpoints_decoders.ts";
 import {
   createIcon,
   el,
-  formatAccountPlanSummary,
   svgEl,
 } from "./dom.ts";
 import {
@@ -84,16 +83,7 @@ function formatCapUsd(v: number): string {
   return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 }
 
-function isLoopbackBaseUrl(raw: string): boolean {
-  try {
-    const host = new URL(raw).hostname.toLowerCase();
-    return host === "127.0.0.1" || host === "localhost";
-  } catch {
-    return false;
-  }
-}
-
-function createUtilityIcon(kind: "plan" | "updates" | "proxy" | "plus"): SVGElement {
+function createUtilityIcon(kind: "updates" | "plus"): SVGElement {
   const svg = svgEl("svg", {
     viewBox: "0 0 16 16",
     fill: "none",
@@ -104,20 +94,10 @@ function createUtilityIcon(kind: "plan" | "updates" | "proxy" | "plus"): SVGElem
     "aria-hidden": "true",
     focusable: "false",
   });
-  if (kind === "plan") {
-    svg.append(
-      svgEl("circle", { cx: 8, cy: 5.5, r: 2.5 }),
-      svgEl("path", { d: "M3 13.2 C3.6 10.5 5.4 9.5 8 9.5 C10.6 9.5 12.4 10.5 13 13.2" }),
-    );
-  } else if (kind === "updates") {
+  if (kind === "updates") {
     svg.append(
       svgEl("path", { d: "M13 8 A5 5 0 1 1 11.2 4.2" }),
       svgEl("path", { d: "M11.5 2 V4.6 H8.9" }),
-    );
-  } else if (kind === "proxy") {
-    svg.append(
-      svgEl("path", { d: "M3 5.5 H13 M10.5 3 L13 5.5 L10.5 8" }),
-      svgEl("path", { d: "M13 10.5 H3 M5.5 8 L3 10.5 L5.5 13" }),
     );
   } else {
     svg.append(svgEl("path", { d: "M8 3.2 V12.8 M3.2 8 H12.8", "stroke-width": 1.9 }));
@@ -452,26 +432,10 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
     deps.onNavigate({ kind: "custom-add" });
   });
 
-  // 4. General & Advanced
+  // 4. General & Advanced (2 non-overlapping rows: inline Auto-check + single Advanced drill-down)
   const advSec = el("section", "master-sec");
   advSec.append(el("h2", "sec-kicker", "General & Advanced"));
   const advGroup = el("div", "list-group");
-
-  const planRow = el("button", "list-row");
-  planRow.type = "button";
-  planRow.dataset.settingsRow = "advanced-plan";
-  const planIc = el("span", "row-icon");
-  planIc.append(createUtilityIcon("plan"));
-  const planMain = el("div", "row-main");
-  const planTop = el("div", "row-top-line");
-  planTop.append(el("span", "row-title", "Antigravity plan"));
-  const planValueEl = el("span", "row-value", "Auto-detect");
-  planTop.append(planValueEl);
-  planMain.append(planTop);
-  const planChev = createIcon("chev");
-  planChev.setAttribute("class", "row-chev");
-  planRow.append(planIc, planMain, planChev);
-  planRow.addEventListener("click", () => deps.onNavigate({ kind: "advanced" }));
 
   const updRow = el("div", "list-row is-static");
   updRow.dataset.settingsRow = "auto-check-updates";
@@ -479,6 +443,9 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   updIc.append(createUtilityIcon("updates"));
   const updMain = el("div", "row-main");
   updMain.append(el("span", "row-title", "Auto-check for updates"));
+  const updEnvSub = el("span", "opt-sub", "Disabled by environment variable");
+  updEnvSub.hidden = true;
+  updMain.append(updEnvSub);
   const updSwitch = el("button", "ui-switch is-ok");
   updSwitch.type = "button";
   updSwitch.setAttribute("role", "switch");
@@ -494,23 +461,23 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   });
   updRow.append(updIc, updMain, updSwitch);
 
-  const proxyRow = el("button", "list-row");
-  proxyRow.type = "button";
-  proxyRow.dataset.settingsRow = "advanced-proxy";
-  const proxyIc = el("span", "row-icon");
-  proxyIc.append(createUtilityIcon("proxy"));
-  const proxyMain = el("div", "row-main");
-  const proxyTop = el("div", "row-top-line");
-  proxyTop.append(el("span", "row-title", "Local proxy"));
-  const proxyTagEl = el("span", "tag tag-ok", "Active");
-  proxyTop.append(proxyTagEl);
-  proxyMain.append(proxyTop);
-  const proxyChev = createIcon("chev");
-  proxyChev.setAttribute("class", "row-chev");
-  proxyRow.append(proxyIc, proxyMain, proxyChev);
-  proxyRow.addEventListener("click", () => deps.onNavigate({ kind: "advanced" }));
+  const advRow = el("button", "list-row");
+  advRow.type = "button";
+  advRow.dataset.settingsRow = "advanced";
+  const advIc = el("span", "row-icon ic-gear");
+  advIc.append(createIcon("gear"));
+  const advMain = el("div", "row-main");
+  const advTop = el("div", "row-top-line");
+  advTop.append(el("span", "row-title", "Advanced"));
+  const advMetaEl = el("span", "row-status-meta", "Auto");
+  advTop.append(advMetaEl);
+  advMain.append(advTop);
+  const advChev = createIcon("chev");
+  advChev.setAttribute("class", "row-chev");
+  advRow.append(advIc, advMain, advChev);
+  advRow.addEventListener("click", () => deps.onNavigate({ kind: "advanced" }));
 
-  advGroup.append(planRow, updRow, proxyRow);
+  advGroup.append(updRow, advRow);
   advSec.append(advGroup);
 
   root.append(agSec, provSec, ceSec, advSec);
@@ -553,10 +520,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
 
       const meta = el("span", ep.enabled ? "row-status-meta num" : "row-status-meta is-muted");
       meta.append(el("span", ep.enabled ? "sdot ok" : "sdot"));
-      const loopTag = isLoopbackBaseUrl(ep.base_url) ? " \u00b7 Loopback" : "";
-      const text = !ep.enabled
-        ? "Disabled"
-        : `${formatModelCount(ep.enabled_models.length)}${loopTag}`;
+      const text = !ep.enabled ? "Disabled" : formatModelCount(ep.enabled_models.length);
       meta.append(el("span", null, text));
       topLine.append(meta);
       main.append(topLine);
@@ -729,8 +693,6 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
     ceAddRow.disabled = !canCall || writeBusy;
 
     // 4. General & Advanced
-    planValueEl.textContent = snap ? formatAccountPlanSummary(snap.account_plan) : "Auto-detect";
-
     const updateSnap = snap?.update ?? null;
     const envDisabled =
       updateSnap?.auto_check_disabled_by_env === true ||
@@ -743,28 +705,34 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
             snap.config.check_for_updates !== null
           ? snap.config.check_for_updates
           : true;
+    updEnvSub.hidden = !envDisabled;
     updSwitch.setAttribute("aria-checked", String(autoCheckEnabled));
     updSwitch.disabled = !canCall || isWriteInFlight(state) || envDisabled;
 
+    const planMode = snap?.account_plan.mode ?? "auto";
+    const planShort =
+      planMode === "personal"
+        ? "Personal"
+        : planMode === "organization"
+          ? "Organization"
+          : "Auto";
     const platform = snap?.platform ?? "macos";
     const hostSurface = snap?.host_surface ?? "desktop_sidecar";
     const li = snap?.launcher_integration ?? null;
-    proxyRow.hidden = !snap || platform === "windows" || li?.state === "unsupported";
-    if (!proxyRow.hidden) {
-      if (li?.state === "manual_required") {
-        proxyTagEl.className = "tag tag-warn";
-        proxyTagEl.textContent = "Manual";
-      } else if (li?.enabled === true) {
-        proxyTagEl.className = li.hybrid_active ? "tag tag-ok" : "tag tag-warn";
-        proxyTagEl.textContent = li.hybrid_active
-          ? "Active"
-          : hostSurface === "hub_sidecar"
-            ? "Restart"
-            : "Reopen";
-      } else {
-        proxyTagEl.className = "tag tag-warn";
-        proxyTagEl.textContent = "Disabled";
-      }
+    const showProxy = Boolean(snap) && platform !== "windows" && li?.state !== "unsupported";
+    if (!showProxy) {
+      advMetaEl.textContent = planShort;
+    } else if (li?.state === "manual_required") {
+      advMetaEl.textContent = `${planShort} \u00b7 Proxy manual`;
+    } else if (li?.enabled === true) {
+      const proxyLabel = li.hybrid_active
+        ? "Proxy active"
+        : hostSurface === "hub_sidecar"
+          ? "Restart needed"
+          : "Reopen needed";
+      advMetaEl.textContent = `${planShort} \u00b7 ${proxyLabel}`;
+    } else {
+      advMetaEl.textContent = `${planShort} \u00b7 Proxy disabled`;
     }
   };
 

@@ -4389,6 +4389,15 @@ legend.field-lbl {
   color: var(--brand);
 }
 
+.row-icon.ic-gear svg,
+.detail-hdr-icon.ic-gear svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .row-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -4693,6 +4702,13 @@ details.adv-details.is-detail-flat > summary.adv-sum {
 details.adv-details.is-detail-flat > .adv-body {
   border-top: 0;
   padding-top: 4px;
+}
+
+/* Suppress redundant provider <h3> inside single-provider Detail views
+ * (sticky Detail header bar already shows [Logo] <Title>; unified Ollama keeps sub-headers). */
+.provider-stack.is-single-provider-detail > .prov-card > .prov-hdr > .prov-id > .prov-title,
+.provider-stack.is-single-provider-detail > .ce-stack > .ce-endpoint-card > .prov-hdr > .prov-id > .prov-title {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

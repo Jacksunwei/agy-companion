@@ -150,14 +150,20 @@ describe("Settings Master -> Detail (Option C v3)", () => {
       "opencode-go",
       "custom:deepseek",
       "custom-add",
-      "advanced-plan",
       "auto-check-updates",
-      "advanced-proxy",
+      "advanced",
     ];
     for (const key of rowKeys) {
       assert.ok(master.querySelector(`[data-settings-row="${key}"]`), `Expected Master row ${key}`);
     }
+    assert.equal(master.querySelector('[data-settings-row="advanced-plan"]'), null);
+    assert.equal(master.querySelector('[data-settings-row="advanced-proxy"]'), null);
     assert.equal(master.querySelector('[data-settings-row="ollama-local"]'), null, "Ollama Local must be unified inside ollama row");
+
+    // Custom Endpoint row shows clean model count without · Loopback
+    const ceRow = master.querySelector('[data-settings-row="custom:deepseek"]')!;
+    assert.equal(ceRow.querySelector(".row-status-meta")?.textContent, "1 model");
+    assert.equal(ceRow.textContent.includes("Loopback"), false);
 
     // Inline Auto-check for updates toggle calls action without drilling into Detail
     const autoRow = master.querySelector('[data-settings-row="auto-check-updates"]')!;
@@ -251,21 +257,29 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(master.hidden, false);
 
     // Drill into each configurable built-in provider, custom endpoint, and advanced view
-    const targets: Array<[string, string]> = [
-      ["gemini", "gemini"],
-      ["codex", "codex"],
-      ["ollama", "ollama"],
-      ["openrouter", "openrouter"],
-      ["opencode-go", "opencode-go"],
-      ["custom:deepseek", "custom"],
-      ["custom-add", "custom-add"],
-      ["advanced-plan", "advanced"],
-      ["advanced-proxy", "advanced"],
+    const targets: Array<[string, string, boolean]> = [
+      ["gemini", "gemini", true],
+      ["codex", "codex", true],
+      ["ollama", "ollama", false],
+      ["openrouter", "openrouter", true],
+      ["opencode-go", "opencode-go", true],
+      ["custom:deepseek", "custom", true],
+      ["custom-add", "custom-add", false],
+      ["advanced", "advanced", false],
     ];
-    for (const [rowKey, expectedKind] of targets) {
+    for (const [rowKey, expectedKind, expectSingleProvider] of targets) {
       root.querySelector(`[data-settings-row="${rowKey}"]`)!.click();
       assert.equal(view.getActiveRoute().kind, expectedKind, `Click ${rowKey} -> ${expectedKind}`);
       assert.equal(master.hidden, true);
+      assert.equal(
+        view.providerStack.classList.contains("is-single-provider-detail"),
+        expectSingleProvider,
+        `is-single-provider-detail for ${rowKey}`,
+      );
+      if (expectedKind === "advanced") {
+        const updatesWrap = root.querySelector(".updates-ctrl-wrap");
+        assert.equal(updatesWrap?.hidden, true, "Auto-check for updates must not duplicate inside Level-2 Advanced");
+      }
       backBtn.click();
       assert.equal(view.getActiveRoute().kind, "master");
       assert.equal(master.hidden, false);

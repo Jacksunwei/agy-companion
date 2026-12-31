@@ -239,7 +239,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     if (sig === lastHeaderBrandSig) return;
     lastHeaderBrandSig = sig;
     if (logoId === "gear") {
-      hdrIconSlot.className = "detail-hdr-icon";
+      hdrIconSlot.className = "detail-hdr-icon ic-gear";
       hdrIconSlot.replaceChildren(createIcon("gear"));
     } else if (logoId === "antigravity") {
       hdrIconSlot.className = "detail-hdr-icon ic-ag";
@@ -264,6 +264,14 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     }
 
     const kind = activeRoute.kind;
+    const isSingleProvider =
+      kind === "gemini" ||
+      kind === "codex" ||
+      kind === "openrouter" ||
+      kind === "opencode-go" ||
+      kind === "custom";
+    providerStack.classList.toggle("is-single-provider-detail", isSingleProvider);
+
     geminiKeySection.root.hidden = kind !== "gemini";
     codexCard.root.hidden = kind !== "codex";
     ollamaKeySection.root.hidden = kind !== "ollama";
@@ -295,7 +303,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       setHeaderBrand("Add Endpoint", "custom");
       customEndpointsCard.setDetailFilter({ kind: "form" });
     } else if (kind === "advanced") {
-      setHeaderBrand("General & Advanced", "gear");
+      setHeaderBrand("Advanced", "gear");
     }
   };
 
