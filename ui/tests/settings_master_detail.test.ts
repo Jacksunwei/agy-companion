@@ -241,9 +241,17 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     const backBtn = root.querySelector('button[data-settings-back="true"]')!;
     const master = root.querySelector('[data-settings-view="master"]')!;
 
-    // Drill into each built-in provider, custom endpoint, and advanced view
+    // Antigravity is a static, non-interactive Level-1 card (no chevron, no drill-down)
+    const agCard = master.querySelector('[data-settings-row="antigravity"]')!;
+    assert.equal(agCard.tagName, "DIV");
+    assert.equal(agCard.classList.contains("is-static"), true);
+    assert.equal(agCard.querySelector(".row-chev"), null);
+    agCard.click();
+    assert.equal(view.getActiveRoute().kind, "master");
+    assert.equal(master.hidden, false);
+
+    // Drill into each configurable built-in provider, custom endpoint, and advanced view
     const targets: Array<[string, string]> = [
-      ["antigravity", "antigravity"],
       ["gemini", "gemini"],
       ["codex", "codex"],
       ["ollama", "ollama"],

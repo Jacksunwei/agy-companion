@@ -2,7 +2,6 @@ import {
   createAdvancedSettingsSection,
   type AdvancedSettingsActions,
 } from "./advanced_settings.ts";
-import { createAntigravityCard } from "./antigravity_quota.ts";
 import {
   CURATED_OLLAMA_MODEL_CATALOG,
   DEFAULT_ENABLED_MODELS,
@@ -122,9 +121,6 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   stickyHdr.append(backBtn, hdrSep, hdrIconSlot, hdrTitleEl);
 
   const providerStack = el("div", "provider-stack detail-body");
-
-  const antigravityCard = createAntigravityCard();
-  providerStack.append(antigravityCard.root);
 
   // Provider 1: Google AI Studio (Gemini)
   const geminiProvider = LIVE_PROVIDERS[0];
@@ -268,7 +264,6 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     }
 
     const kind = activeRoute.kind;
-    antigravityCard.root.hidden = kind !== "antigravity";
     geminiKeySection.root.hidden = kind !== "gemini";
     codexCard.root.hidden = kind !== "codex";
     ollamaKeySection.root.hidden = kind !== "ollama";
@@ -278,9 +273,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     customEndpointsCard.root.hidden = kind !== "custom" && kind !== "custom-add";
     advSection.root.hidden = kind !== "advanced";
 
-    if (kind === "antigravity") {
-      setHeaderBrand("Antigravity", "antigravity");
-    } else if (kind === "gemini") {
+    if (kind === "gemini") {
       setHeaderBrand("Google AI Studio", "gemini");
     } else if (kind === "codex") {
       setHeaderBrand("OpenAI Codex", "codex");
@@ -412,13 +405,6 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     const sidecarHealthy =
       state.sidecarStatus !== "session_expired" &&
       state.sidecarStatus !== "disconnected";
-    antigravityCard.update(
-      snap?.antigravity_subscription,
-      sidecarHealthy ? snap?.antigravity_subscription_state : null,
-    );
-    if (activeRoute.kind !== "antigravity") {
-      antigravityCard.root.hidden = true;
-    }
 
     codexCard.update(state, writeBusy);
 
@@ -515,7 +501,6 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
         document.removeEventListener("keydown", handleAltBack);
       }
-      antigravityCard.destroy();
       geminiChipStrip.destroy();
       codexCard.destroy();
       ollamaChipStrip.destroy();

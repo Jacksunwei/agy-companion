@@ -1,3 +1,4 @@
+import { formatAntigravityStatusBadge } from "./antigravity_quota.ts";
 import {
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
@@ -29,7 +30,6 @@ import type {
 
 export type SettingsDetailRoute =
   | { kind: "master" }
-  | { kind: "antigravity" }
   | { kind: "gemini" }
   | { kind: "codex" }
   | { kind: "ollama" }
@@ -54,6 +54,7 @@ interface QuotaMicroItem {
   pct: number | null;
   valText: string;
   toneOverride?: QuotaMicroTone;
+  tooltipTitle?: string;
 }
 
 type QuotaMicroTone = "" | "is-warn" | "is-danger" | "is-disabled";
@@ -134,6 +135,9 @@ function buildQuotaMicroRow(items: ReadonlyArray<QuotaMicroItem>, groupLabel?: s
       item.toneOverride ??
       (item.pct !== null ? quotaMicroTone(item.pct) : "");
     const cell = el("span", tone ? `l1-q-item ${tone}` : "l1-q-item");
+    if (item.tooltipTitle) {
+      cell.title = item.tooltipTitle;
+    }
     cell.append(el("span", "l1-q-lbl", item.label));
     if (item.pct !== null) {
       const clamped = Math.max(0, Math.min(100, item.pct));
@@ -157,7 +161,31 @@ function shortAntigravityGroupLabel(displayName: string): string {
   return displayName;
 }
 
-function buildAntigravityQuotaRows(groups: ReadonlyArray<AntigravityQuotaGroup>): HTMLElement[] {
+function formatResetTooltip(resetsAtMs: number | null, now: Date): string | null {
+  if (resetsAtMs === null || !Number.isFinite(resetsAtMs) || resetsAtMs <= 0) return null;
+  const reset = new Date(resetsAtMs);
+  if (Number.isNaN(reset.getTime())) return null;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const nextWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+  const day =
+    reset >= today && reset < tomorrow
+      ? "today"
+      : reset < nextWeek
+        ? reset.toLocaleDateString(undefined, { weekday: "short" })
+        : reset.toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+            year: reset.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
+          });
+  const time = reset.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return `Resets ${day} at ${time}`;
+}
+
+function buildAntigravityQuotaRows(
+  groups: ReadonlyArray<AntigravityQuotaGroup>,
+  now: Date,
+): HTMLElement[] {
   const rows: HTMLElement[] = [];
   for (const group of groups) {
     const weeklyExhausted = group.buckets.some(
@@ -167,11 +195,17 @@ function buildAntigravityQuotaRows(groups: ReadonlyArray<AntigravityQuotaGroup>)
       const capped = bucket.window === "5h" && weeklyExhausted;
       const pct = capped ? 0 : Math.max(0, Math.min(100, bucket.remaining_fraction * 100));
       const disabled = capped ? bucket.disabled || bucket.remaining_fraction > 0 : bucket.disabled;
+      const windowName = bucket.window === "5h" ? "5-hour limit" : "Weekly limit";
+      const pctText = formatPctText(pct);
+      const resetText = formatResetTooltip(bucket.resets_at_ms, now);
+      const tooltipParts = [`${group.display_name} \u00b7 ${windowName}`, `${pctText} remaining`];
+      if (resetText) tooltipParts.push(resetText);
       return {
         label: bucket.window === "5h" ? "5h" : "Wk",
         pct,
-        valText: formatPctText(pct),
+        valText: pctText,
         toneOverride: quotaMicroTone(pct, disabled),
+        tooltipTitle: tooltipParts.join(" \u00b7 "),
       };
     });
     if (items.length > 0) {
@@ -339,16 +373,28 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   const root = el("div", "master-body");
   root.setAttribute("data-settings-view", "master");
 
-  // 1. Antigravity Subscription
+  // 1. Antigravity Subscription (static read-only Level-1 summary card — no Level-2 drill-down)
   const agSec = el("section", "master-sec");
   agSec.hidden = true;
   agSec.append(el("h2", "sec-kicker", "Antigravity"));
   const agGroup = el("div", "list-group");
-  const agRow = createProviderMasterRow("antigravity", "Antigravity", "antigravity", () => {
-    deps.onNavigate({ kind: "antigravity" });
-  });
-  agRow.dotEl.hidden = true;
-  agGroup.append(agRow.button);
+  const agCard = el("div", "list-row is-static");
+  agCard.dataset.settingsRow = "antigravity";
+  agCard.setAttribute("data-provider", "antigravity");
+  const agIc = el("span", "row-icon ic-ag");
+  agIc.append(createProviderLogoSvg("antigravity", { size: 26 }));
+  const agMain = el("div", "row-main");
+  const agTopLine = el("div", "row-top-line");
+  agTopLine.append(el("span", "row-title", "Antigravity"));
+  const agMetaEl = el("span", "row-status-meta row-status-meta-ag is-muted");
+  agTopLine.append(agMetaEl);
+  const agQuotaStack = el("div", "l1-quota-stack");
+  agQuotaStack.hidden = true;
+  const agNoteEl = el("div", "opt-sub ag-l1-note");
+  agNoteEl.hidden = true;
+  agMain.append(agTopLine, agQuotaStack, agNoteEl);
+  agCard.append(agIc, agMain);
+  agGroup.append(agCard);
   agSec.append(agGroup);
 
   // 2. Built-in Providers (5 rows)
@@ -535,34 +581,46 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       state.sidecarStatus !== "session_expired" &&
       state.sidecarStatus !== "disconnected";
 
-    // 1. Antigravity
+    // 1. Antigravity (static Level-1 card)
     const agSub = snap?.antigravity_subscription ?? null;
     const agState = sidecarHealthy ? snap?.antigravity_subscription_state ?? null : null;
     if (agSub) {
       agSec.hidden = false;
-      updateRowMeta(agRow, "ok", agSub.tier_name, false);
-      const qSig = JSON.stringify(agSub.groups);
+      const badge = formatAntigravityStatusBadge(agSub);
+      agMetaEl.className = "row-status-meta row-status-meta-ag num";
+      agMetaEl.textContent = badge;
+      agMetaEl.title = badge;
+      agNoteEl.hidden = true;
+      agNoteEl.textContent = "";
+      const now = new Date();
+      const dayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+      const qSig = JSON.stringify([agSub.groups, dayKey]);
       if (qSig !== lastAgQuotaSig) {
         lastAgQuotaSig = qSig;
-        const rows = buildAntigravityQuotaRows(agSub.groups);
+        const rows = buildAntigravityQuotaRows(agSub.groups, now);
         if (rows.length > 0) {
-          agRow.quotaStack.replaceChildren(...rows);
-          agRow.quotaStack.hidden = false;
-          agRow.button.classList.add("has-quota");
+          agQuotaStack.replaceChildren(...rows);
+          agQuotaStack.hidden = false;
+          agCard.classList.add("has-quota");
         } else {
-          agRow.quotaStack.hidden = true;
-          agRow.quotaStack.replaceChildren();
-          agRow.button.classList.remove("has-quota");
+          agQuotaStack.hidden = true;
+          agQuotaStack.replaceChildren();
+          agCard.classList.remove("has-quota");
         }
       }
     } else if (agState === "loading" || agState === "unavailable") {
       agSec.hidden = false;
-      updateRowMeta(agRow, "muted", agState === "loading" ? "Loading\u2026" : "Unavailable", false);
+      agMetaEl.className = "row-status-meta row-status-meta-ag is-muted";
+      agMetaEl.textContent = agState === "loading" ? "Loading\u2026" : "Unavailable";
+      agMetaEl.removeAttribute("title");
+      agNoteEl.textContent =
+        agState === "loading" ? "Loading usage limits\u2026" : "Usage limits unavailable";
+      agNoteEl.hidden = false;
       if (lastAgQuotaSig !== "none") {
         lastAgQuotaSig = "none";
-        agRow.quotaStack.hidden = true;
-        agRow.quotaStack.replaceChildren();
-        agRow.button.classList.remove("has-quota");
+        agQuotaStack.hidden = true;
+        agQuotaStack.replaceChildren();
+        agCard.classList.remove("has-quota");
       }
     } else {
       agSec.hidden = true;

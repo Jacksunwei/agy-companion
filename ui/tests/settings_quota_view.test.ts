@@ -263,56 +263,48 @@ describe("Quota views & Antigravity subscription", () => {
       return snapshot;
     };
 
-    it("leads the provider stack with tier, email and per-group quota rows", (t) => {
+    it("leads the Master view with a static Antigravity card showing tier, email and per-group quota micro-bars", (t) => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       view.update(makeState({ snapshot: snapshotFor(subscription()) }));
-      view.navigate({ kind: "antigravity" });
-      const stack = root.querySelector(".provider-stack")!;
-      assert.equal(stack.children[0].getAttribute("data-provider"), "antigravity");
-      const card = root.querySelector('.card.prov-card[data-provider="antigravity"]')!;
-      assert.equal(card.hidden, false);
-      assert.equal(card.querySelector("h3.prov-title")?.textContent, "Antigravity");
-      const pill = card.querySelector(".prov-hdr .tag.tag-ok")!;
-      assert.equal(pill.textContent, "Google AI Pro \u00b7 user@example.com");
+      const card = root.querySelector('[data-settings-row="antigravity"][data-provider="antigravity"]')!;
+      const sec = card.closest("section.master-sec")!;
+      assert.equal(sec.hidden, false);
+      assert.equal(card.tagName, "DIV");
+      assert.equal(card.classList.contains("is-static"), true);
+      assert.equal(card.querySelector(".row-chev"), null);
+      assert.equal(card.querySelector(".row-title")?.textContent, "Antigravity");
+      const meta = card.querySelector(".row-status-meta")!;
+      assert.equal(meta.textContent, "Google AI Pro \u00b7 user@example.com");
       assert.equal(card.querySelectorAll("button").length, 0);
-      assert.deepEqual(card.querySelectorAll("h4.sec-t").map((h) => h.textContent), [
-        "Gemini Models",
-        "Claude and GPT models",
+      assert.deepEqual(card.querySelectorAll(".l1-quota-grp").map((h) => h.textContent), [
+        "Gemini",
+        "Claude & GPT",
       ]);
-      const grids = card.querySelectorAll(".quota-grid");
-      assert.equal(grids.length, 2, "Each Antigravity model group uses a 2-column .quota-grid");
-      const rows = card.querySelectorAll(".codex-limit");
-      assert.deepEqual(rows.map((row) => row.querySelector(".quota-label")?.textContent), [
-        "5h limit", "Weekly limit", "5h limit", "Weekly limit",
+      const items = card.querySelectorAll(".l1-q-item");
+      assert.equal(items.length, 4);
+      assert.deepEqual(items.map((item) => item.querySelector(".l1-q-lbl")?.textContent), [
+        "5h", "Wk", "5h", "Wk",
       ]);
-      assert.deepEqual(rows.map((row) => row.querySelector(".quota-pct")?.textContent), [
+      assert.deepEqual(items.map((item) => item.querySelector(".l1-q-val")?.textContent), [
         "0%", "0%", "100%", "37%",
       ]);
-      assert.deepEqual(rows.map((row) => row.querySelector(".quota-fill")?.style.width), [
+      assert.deepEqual(items.map((item) => item.querySelector(".l1-q-fill")?.style.width), [
         "0%", "0%", "100%", "36.778185%",
       ]);
-      assert.deepEqual(card.querySelectorAll('[role="progressbar"]').map((tile) => [
-        tile.getAttribute("aria-label"),
-        tile.getAttribute("aria-valuenow"),
-      ]), [
-        ["Gemini Models 5-hour limit remaining", "0"],
-        ["Gemini Models Weekly limit remaining", "0"],
-        ["Claude and GPT models 5-hour limit remaining", "100"],
-        ["Claude and GPT models Weekly limit remaining", "37"],
-      ]);
-      assert.deepEqual(rows.map((row) => row.classList.contains("is-disabled")), [
+      assert.deepEqual(items.map((item) => item.classList.contains("is-disabled")), [
         true, false, false, false,
       ]);
-      assert.equal(rows[0].querySelector(".quota-reset")?.textContent, timeLabel(today),
-        "a disabled bucket still shows its compact reset time");
+      assert.ok(
+        items[0].getAttribute("title")?.includes(timeLabel(today)),
+        "a disabled bucket still exposes its reset time in the hover title",
+      );
       const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
-      assert.equal(rows[3].querySelector(".quota-reset")?.textContent, `${wedShort} ${timeLabel(wednesday)}`);
-      assert.equal(rows.every((row) => row.querySelector(".quota-subtext") === null), true);
+      assert.ok(items[3].getAttribute("title")?.includes(`Resets ${wedShort} at ${timeLabel(wednesday)}`));
       assert.equal(card.querySelector("progress"), null);
     });
 
-    it("drops the email from the pill when absent and hides the whole card when the field is null", (t) => {
+    it("drops the email from the badge when absent and hides the whole section when the field is null", (t) => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       const sub = subscription();
@@ -320,18 +312,18 @@ describe("Quota views & Antigravity subscription", () => {
       sub.groups[0].buckets[0].resets_at_ms = null;
       view.update(makeState({ snapshot: snapshotFor(sub) }));
       const card = root.querySelector('[data-provider="antigravity"]')!;
-      assert.equal(card.querySelector(".tag")?.textContent, "Google AI Pro");
-      const firstTile = card.querySelectorAll(".codex-limit")[0];
-      assert.equal(firstTile.querySelector(".quota-reset"), null);
-      assert.equal(firstTile.textContent.includes("\u2014"), false);
+      const sec = card.closest("section.master-sec")!;
+      assert.equal(card.querySelector(".row-status-meta")?.textContent, "Google AI Pro");
+      const firstItem = card.querySelectorAll(".l1-q-item")[0];
+      assert.equal(firstItem.getAttribute("title")?.includes("Resets"), false);
+      assert.equal(firstItem.textContent.includes("\u2014"), false);
 
       for (const absent of [null, undefined]) {
         view.update(makeState({ snapshot: snapshotFor(absent) }));
-        assert.equal(card.hidden, true);
-        assert.equal(card.querySelectorAll(".codex-limit").length, 0);
+        assert.equal(sec.hidden, true);
       }
       view.update(makeState({ snapshot: null }));
-      assert.equal(card.hidden, true);
+      assert.equal(sec.hidden, true);
     });
 
     it("caps raw unnormalized 5h buckets to 0% per group when weekly is 0%, without affecting <1% weekly or other groups", (t) => {
@@ -381,112 +373,88 @@ describe("Quota views & Antigravity subscription", () => {
       }));
 
       const card = root.querySelector('[data-provider="antigravity"]')!;
-      const rows = card.querySelectorAll(".codex-limit");
-      assert.deepEqual(rows.map((r) => r.querySelector(".quota-pct")?.textContent), [
+      const items = card.querySelectorAll(".l1-q-item");
+      assert.deepEqual(items.map((r) => r.querySelector(".l1-q-val")?.textContent), [
         "0%", "0%",
         "0%", "0%",
         "0%", "0%",
         "80%", "<1%",
         "65%",
       ]);
-      assert.deepEqual(rows.map((r) => r.querySelector(".quota-fill")?.style.width), [
+      assert.deepEqual(items.map((r) => r.querySelector(".l1-q-fill")?.style.width), [
         "0%", "0%",
         "0%", "0%",
         "0%", "0%",
         "80%", "0.4%",
         "65%",
       ]);
-      assert.deepEqual(rows.map((r) => r.getAttribute("aria-valuenow")), [
-        "0", "0",
-        "0", "0",
-        "0", "0",
-        "80", "0",
-        "65",
-      ]);
-      assert.deepEqual(rows.map((r) => r.classList.contains("is-disabled")), [
+      assert.deepEqual(items.map((r) => r.classList.contains("is-disabled")), [
         true, false,
         true, false,
         false, false,
         false, false,
         false,
       ]);
-
-      rows[0].dispatchEvent(new FakeEvent("mouseenter"));
-      const pop = env.document.getElementById("quota-popover")!;
-      assert.equal(pop.querySelector(".quota-pop-pct")?.textContent, "0% left");
-      assert.equal(pop.querySelector(".quota-pop-note")?.textContent, "Blocked by weekly limit");
-      rows[0].dispatchEvent(new FakeEvent("mouseleave"));
     });
 
     it("renders loading, unavailable, transitions (loading->ready, loading->unavailable, ready->hidden), and respects sidecar status", (t) => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       const card = root.querySelector('[data-provider="antigravity"]')!;
-      const pill = card.querySelector(".prov-hdr .tag")!;
-      const dot = pill.querySelector(".sdot")!;
-      const statusText = pill.querySelector(".codex-status-text")!;
+      const sec = card.closest("section.master-sec")!;
+      const meta = card.querySelector(".row-status-meta")!;
+      const note = card.querySelector(".ag-l1-note")!;
 
       // 1) Cold-start loading state
       view.update(makeState({ snapshot: snapshotFor(null, "loading") }));
-      view.navigate({ kind: "antigravity" });
-      assert.equal(card.hidden, false);
-      assert.equal(pill.className, "tag codex-status-tag");
-      assert.equal(pill.classList.contains("tag-ok"), false);
-      assert.equal(dot.hidden, true);
-      assert.equal(statusText.textContent, "Loading\u2026");
-      assert.equal(pill.getAttribute("title"), null);
+      assert.equal(sec.hidden, false);
+      assert.equal(meta.classList.contains("is-muted"), true);
+      assert.equal(meta.textContent, "Loading\u2026");
+      assert.equal(meta.getAttribute("title"), null);
       assert.equal(card.querySelectorAll("button").length, 0);
-      assert.equal(card.querySelectorAll(".codex-limit").length, 0);
-      assert.equal(card.querySelector(".codex-limit-note")?.textContent, "Loading usage limits\u2026");
+      assert.equal(card.querySelectorAll(".l1-q-item").length, 0);
+      assert.equal(note.hidden, false);
+      assert.equal(note.textContent, "Loading usage limits\u2026");
 
       // 2) Transition loading -> ready
       view.update(makeState({ snapshot: snapshotFor(subscription(), "ready") }));
-      assert.equal(card.hidden, false);
-      assert.equal(pill.className, "tag tag-ok codex-status-tag");
-      assert.equal(dot.hidden, false);
-      assert.equal(dot.classList.contains("ok"), true);
-      assert.equal(statusText.textContent, "Google AI Pro \u00b7 user@example.com");
-      assert.equal(pill.getAttribute("title"), "Google AI Pro \u00b7 user@example.com");
-      assert.equal(card.querySelector(".codex-limit-note"), null);
-      assert.equal(card.querySelectorAll(".codex-limit").length, 4);
+      assert.equal(sec.hidden, false);
+      assert.equal(meta.classList.contains("is-muted"), false);
+      assert.equal(meta.textContent, "Google AI Pro \u00b7 user@example.com");
+      assert.equal(meta.getAttribute("title"), "Google AI Pro \u00b7 user@example.com");
+      assert.equal(note.hidden, true);
+      assert.equal(card.querySelectorAll(".l1-q-item").length, 4);
 
-      // 3) Transition ready -> hidden resets badge via onClear
+      // 3) Transition ready -> hidden
       view.update(makeState({ snapshot: snapshotFor(null, null) }));
-      assert.equal(card.hidden, true);
-      assert.equal(pill.className, "tag codex-status-tag");
-      assert.equal(dot.hidden, true);
-      assert.equal(statusText.textContent, "");
-      assert.equal(pill.getAttribute("title"), null);
-      assert.equal(card.querySelectorAll(".codex-limit").length, 0);
+      assert.equal(sec.hidden, true);
 
       // 4) Transition loading -> unavailable
       view.update(makeState({ snapshot: snapshotFor(null, "loading") }));
-      assert.equal(statusText.textContent, "Loading\u2026");
+      assert.equal(meta.textContent, "Loading\u2026");
       view.update(makeState({ snapshot: snapshotFor(null, "unavailable") }));
-      assert.equal(card.hidden, false);
-      assert.equal(pill.className, "tag codex-status-tag");
-      assert.equal(dot.hidden, true);
-      assert.equal(statusText.textContent, "Unavailable");
-      assert.equal(pill.getAttribute("title"), null);
+      assert.equal(sec.hidden, false);
+      assert.equal(meta.classList.contains("is-muted"), true);
+      assert.equal(meta.textContent, "Unavailable");
+      assert.equal(meta.getAttribute("title"), null);
       assert.equal(card.querySelectorAll("button").length, 0);
-      assert.equal(card.querySelectorAll(".codex-limit").length, 0);
-      assert.equal(card.querySelector(".codex-limit-note")?.textContent, "Usage limits unavailable");
+      assert.equal(card.querySelectorAll(".l1-q-item").length, 0);
+      assert.equal(note.hidden, false);
+      assert.equal(note.textContent, "Usage limits unavailable");
 
       // 5) Sidecar session_expired / disconnected suppresses uncached loading/unavailable,
       //    while preserving any already-cached subscription.
       for (const sidecarStatus of ["session_expired", "disconnected"] as const) {
         view.update(makeState({ sidecarStatus, snapshot: snapshotFor(null, "loading") }));
-        assert.equal(card.hidden, true, `${sidecarStatus} must hide uncached loading state`);
-        assert.equal(statusText.textContent, "");
+        assert.equal(sec.hidden, true, `${sidecarStatus} must hide uncached loading state`);
 
         view.update(makeState({ sidecarStatus, snapshot: snapshotFor(null, "unavailable") }));
-        assert.equal(card.hidden, true, `${sidecarStatus} must hide uncached unavailable state`);
+        assert.equal(sec.hidden, true, `${sidecarStatus} must hide uncached unavailable state`);
 
         view.update(makeState({ sidecarStatus, snapshot: snapshotFor(subscription(), "ready") }));
-        assert.equal(card.hidden, false, `${sidecarStatus} must preserve cached subscription`);
-        assert.equal(pill.className, "tag tag-ok codex-status-tag");
-        assert.equal(dot.hidden, false);
-        assert.equal(statusText.textContent, "Google AI Pro \u00b7 user@example.com");
+        assert.equal(sec.hidden, false, `${sidecarStatus} must preserve cached subscription`);
+        assert.equal(meta.classList.contains("is-muted"), false);
+        assert.equal(meta.textContent, "Google AI Pro \u00b7 user@example.com");
       }
     });
 

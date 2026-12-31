@@ -4428,6 +4428,17 @@ legend.field-lbl {
   color: var(--fg-3);
 }
 
+.row-status-meta-ag {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-l1-note {
+  margin-top: 3px;
+}
+
 .row-value {
   font-size: 0.71875rem;
   color: var(--fg-2);
