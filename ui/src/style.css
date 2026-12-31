@@ -4232,6 +4232,485 @@ legend.field-lbl {
   padding: 0 2px;
 }
 
+/* =====================================================================
+ * Settings Master -> Detail Layout & Level-1 Quota Micro-Bars
+ * ===================================================================== */
+.settings-panel.is-detail-mode {
+  gap: 0;
+}
+
+.master-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.master-sec {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.master-sec > .sec-kicker {
+  margin: 1px 0 4px 4px;
+}
+
+.sec-kicker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 1px 2px 4px 4px;
+}
+
+.sec-kicker-row > .sec-kicker {
+  margin: 0;
+}
+
+.sec-kicker-meta {
+  font-size: 0.65625rem;
+  color: var(--fg-3);
+}
+
+.list-group {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.list-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  min-height: 40px;
+  position: relative;
+  transition: background 0.1s ease;
+}
+
+.list-row.has-quota {
+  padding: 8px 12px;
+  min-height: 50px;
+}
+
+.list-row + .list-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 48px;
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+
+.list-row.is-static {
+  cursor: default;
+}
+
+.list-row:not(.is-static):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+
+.list-row:not(.is-static):active:not(:disabled) {
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+
+.list-row:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.list-row:focus-visible {
+  outline-offset: -2px;
+  border-radius: 0;
+}
+
+.list-row.is-add-row {
+  min-height: 36px;
+  padding: 6px 12px;
+  color: var(--brand);
+}
+
+.list-row.is-add-row .row-title {
+  color: var(--brand);
+  font-weight: 500;
+  font-size: 0.78125rem;
+}
+
+.row-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: light-dark(#18181b, #f4f4f5);
+}
+
+.row-icon svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.row-icon.ic-ag {
+  background: transparent;
+  border-color: transparent;
+  overflow: hidden;
+  padding: 0;
+}
+
+.row-icon.ic-ag svg {
+  width: 26px;
+  height: 26px;
+}
+
+.row-icon.ic-brand {
+  background: light-dark(#f2f4f8, #2b2d32);
+  border-color: var(--line);
+  color: light-dark(#18181b, #f4f4f5);
+}
+
+.row-icon.ic-add {
+  background: color-mix(in srgb, var(--brand) 12%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 32%, transparent);
+  color: var(--brand);
+}
+
+.row-icon.ic-gear svg,
+.detail-hdr-icon.ic-gear svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row-top-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.row-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-status-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.6875rem;
+  color: var(--fg-2);
+  white-space: nowrap;
+  flex: none;
+}
+
+.row-status-meta.is-muted {
+  color: var(--fg-3);
+}
+
+.row-status-meta-ag {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-l1-note {
+  margin-top: 3px;
+}
+
+.row-value {
+  font-size: 0.71875rem;
+  color: var(--fg-2);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.row-chev {
+  width: 14px;
+  height: 14px;
+  color: var(--fg-3);
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.12s ease, color 0.12s ease;
+}
+
+.list-row:not(.is-static):hover:not(:disabled) .row-chev {
+  color: var(--fg-2);
+  transform: translateX(1.5px);
+}
+
+/* Level-1 Inline Quota Micro-Bars (Signal Only, Color on Exception) */
+.l1-quota-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.l1-quota-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.l1-quota-grp {
+  font-size: 0.65625rem;
+  color: var(--fg-3);
+  width: 72px;
+  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.l1-q-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.l1-q-lbl {
+  font-size: 0.65625rem;
+  color: var(--fg-3);
+  flex: none;
+}
+
+.l1-q-track {
+  flex: 1 1 28px;
+  min-width: 24px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg-3) 18%, transparent);
+  overflow: hidden;
+}
+
+.l1-q-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg-2) 72%, transparent);
+}
+
+.l1-q-val {
+  font-size: 0.65625rem;
+  font-weight: 500;
+  color: var(--fg-2);
+  flex: none;
+  white-space: nowrap;
+}
+
+.l1-q-item.is-warn .l1-q-lbl {
+  color: var(--warn);
+}
+
+.l1-q-item.is-warn .l1-q-track {
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+}
+
+.l1-q-item.is-warn .l1-q-fill {
+  background: var(--warn);
+}
+
+.l1-q-item.is-warn .l1-q-val {
+  color: var(--warn);
+  font-weight: 650;
+}
+
+.l1-q-item.is-danger .l1-q-lbl {
+  color: var(--err);
+}
+
+.l1-q-item.is-danger .l1-q-track {
+  background: color-mix(in srgb, var(--err) 22%, transparent);
+}
+
+.l1-q-item.is-danger .l1-q-fill {
+  background: var(--err);
+}
+
+.l1-q-item.is-danger .l1-q-val {
+  color: var(--err);
+  font-weight: 650;
+}
+
+.l1-q-item.is-disabled .l1-q-lbl,
+.l1-q-item.is-disabled .l1-q-val {
+  color: var(--fg-3);
+}
+
+.l1-q-item.is-disabled .l1-q-fill {
+  background: color-mix(in srgb, var(--fg-3) 40%, transparent);
+}
+
+/* Sticky Level-2 Detail Header Bar */
+.settings-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.detail-sticky-hdr {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  margin: -10px -14px 0;
+  padding: 0 14px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line);
+}
+
+@container companion (max-width: 400px) {
+  .detail-sticky-hdr {
+    margin: -10px -10px 0;
+    padding: 0 10px;
+  }
+}
+
+@container companion (min-width: 601px) {
+  .detail-sticky-hdr {
+    margin: -14px -14px 0;
+  }
+}
+
+.back-btn {
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  padding: 4px 6px 4px 2px;
+  margin-left: -4px;
+  border-radius: var(--radius-s);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.78125rem;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.12s;
+}
+
+.back-btn:hover {
+  background: color-mix(in srgb, var(--brand) 11%, transparent);
+}
+
+.back-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.detail-hdr-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line-strong);
+  flex: none;
+}
+
+.detail-hdr-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: light-dark(#f2f4f8, #2b2d32);
+  border: 1px solid var(--line);
+  color: light-dark(#18181b, #f4f4f5);
+  overflow: hidden;
+}
+
+.detail-hdr-icon svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.detail-hdr-icon.ic-ag {
+  background: transparent;
+  border-color: transparent;
+}
+
+.detail-hdr-icon.ic-ag svg {
+  width: 20px;
+  height: 20px;
+}
+
+.detail-hdr-title {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+details.adv-details.is-detail-flat > summary.adv-sum {
+  display: none;
+}
+
+details.adv-details.is-detail-flat > .adv-body {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+/* Suppress redundant provider <h3> inside single-provider Detail views
+ * (sticky Detail header bar already shows [Logo] <Title>; unified Ollama keeps sub-headers). */
+.provider-stack.is-single-provider-detail > .prov-card > .prov-hdr > .prov-id > .prov-title,
+.provider-stack.is-single-provider-detail > .ce-stack > .ce-endpoint-card > .prov-hdr > .prov-id > .prov-title {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tab-panel > section.card,
   .icon-tab,

@@ -1,6 +1,10 @@
 /// <reference path="./vite-env.d.ts" />
 import { buildBannerNode, computeBannerSignature } from "./banners.ts";
-import { destroyQuotaPopover, hideQuotaPopover } from "./codex_limits.ts";
+import {
+  destroyQuotaPopover,
+  hideQuotaPopover,
+  isQuotaPopoverOpenInside,
+} from "./codex_limits.ts";
 import {
   mountDevDebugFooterControl,
   type DevDebugFooterControl,
@@ -313,7 +317,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         state.openCodeGoUsage = usage;
         state.openCodeGoUsageError = error;
         state.openCodeGoUsageLoading = loading;
-        if (state.activeTab === "monitor") {
+        if (state.activeTab === "monitor" || state.activeTab === "settings") {
           renderActiveTab();
         }
       },
@@ -490,7 +494,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (fromUser) {
       state.tabPinnedByUser = true;
     }
-    if (state.activeTab !== tab) {
+    if (state.activeTab === tab) {
+      if (fromUser && tab === "settings") {
+        settingsView.popToMaster();
+      }
+    } else {
       if (state.activeTab === "monitor") {
         monitorCtrl.clearPending();
       } else if (state.activeTab === "usage") {
@@ -1042,15 +1050,32 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       footerCtrl.destroy();
     },
     onEscapeKey: () => {
-      tooltip.hideNow();
-      hideQuotaPopover();
-      settingsView.closeOpenRouterTray();
-      settingsView.handleCustomEndpointsEscape();
+      let consumed = false;
+      if (tooltip.isOpenInside(root)) {
+        tooltip.hideNow();
+        consumed = true;
+      }
+      if (isQuotaPopoverOpenInside(root)) {
+        hideQuotaPopover();
+        consumed = true;
+      }
       if (updateHeaderCtrl.isAnyPopoverOpen()) {
         updateHeaderCtrl.closePopovers();
+        consumed = true;
       }
       if (footerCtrl.isPopoverOpen()) {
         footerCtrl.closePopover();
+        consumed = true;
+      }
+      if (settingsView.isOpenRouterTrayOpen()) {
+        settingsView.closeOpenRouterTray();
+        consumed = true;
+      }
+      if (consumed) return;
+      if (state.activeTab === "settings") {
+        settingsView.handleEscape();
+      } else {
+        settingsView.handleCustomEndpointsEscape();
       }
     },
     onHostTheme: (theme) => {
