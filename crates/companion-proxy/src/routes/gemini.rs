@@ -243,6 +243,16 @@ pub(super) async fn proxy_gemini_handler(
                 path_and_query.to_string(),
             )
         }
+        ProviderId::CustomOpenAi => {
+            let msg = "Custom OpenAI-compatible endpoints are not yet enabled in proxy dispatch";
+            #[cfg(feature = "dev-debug")]
+            if let Some(mut session) = debug_session {
+                session.set_provider(routed.target.db_provider_key());
+                session.set_model(Some(routed.target.upstream_model.clone()));
+                session.emit_early_json_error(StatusCode::NOT_IMPLEMENTED, msg, msg);
+            }
+            return json_error_response(StatusCode::NOT_IMPLEMENTED, msg);
+        }
     };
     let telemetry_provider = match routed.target.provider {
         ProviderId::Gemini => TelemetryProvider::Gemini,
@@ -251,6 +261,7 @@ pub(super) async fn proxy_gemini_handler(
         ProviderId::OllamaLocal => TelemetryProvider::OllamaLocal,
         ProviderId::OpenRouter => TelemetryProvider::OpenRouter,
         ProviderId::OpenCodeGo => TelemetryProvider::OpenCodeGo,
+        ProviderId::CustomOpenAi => TelemetryProvider::Gemini,
     };
 
     let concrete_upstream = companion_core::resolve_upstream_model(
@@ -261,9 +272,10 @@ pub(super) async fn proxy_gemini_handler(
         ProviderId::Gemini | ProviderId::OpenAiCodex | ProviderId::Ollama => {
             companion_core::canonicalize_model_id(&concrete_upstream)
         }
-        ProviderId::OllamaLocal | ProviderId::OpenRouter | ProviderId::OpenCodeGo => {
-            concrete_upstream.into_owned()
-        }
+        ProviderId::OllamaLocal
+        | ProviderId::OpenRouter
+        | ProviderId::OpenCodeGo
+        | ProviderId::CustomOpenAi => concrete_upstream.into_owned(),
     };
 
     #[cfg(feature = "dev-debug")]

@@ -1874,3 +1874,27 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
     let err = normalize_enabled_openrouter_models(over_cap).unwrap_err();
     assert!(matches!(err, CoreError::InvalidModel { .. }));
 }
+
+#[test]
+fn custom_openai_model_resolution_and_canonicalization_preserve_upstream_id() {
+    assert_eq!(
+        resolve_upstream_model(ProviderId::CustomOpenAi, "deepseek-reasoner"),
+        "deepseek-reasoner"
+    );
+    assert_eq!(
+        resolve_upstream_model(ProviderId::CustomOpenAi, "qwen4-max"),
+        "qwen4-max"
+    );
+    assert_eq!(
+        canonicalize_model_id("custom--deepseek--deepseek-reasoner~ehigh"),
+        "deepseek-reasoner"
+    );
+    assert_eq!(
+        canonicalize_model_id("gemini-api://companion/custom--gw--qwen4-max~emax"),
+        "qwen4-max"
+    );
+    assert_eq!(
+        canonicalize_model_id("models/custom--my-vllm--meta-llama~sLlama-3.3-70B~cfree"),
+        "meta-llama/Llama-3.3-70B:free"
+    );
+}

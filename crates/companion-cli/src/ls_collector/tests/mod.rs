@@ -5987,3 +5987,61 @@ fn resolve_attribution_resolves_canonical_deepseek_v4_1_flash_with_and_without_m
         assert_eq!(attr.model, expected_model, "{enum_id}");
     }
 }
+
+#[test]
+fn resolve_attribution_preserves_custom_endpoint_id_and_model_suffixes_without_model_url() {
+    let mut catalog = make_catalog();
+    catalog.update(
+        vec![LsModelConfig {
+            label: Some("My Model Max (Gateway)".to_string()),
+            model_or_alias: Some(LsModelOrAlias {
+                model: Some("MODEL_PLACEHOLDER_M1200".to_string()),
+                alias: None,
+            }),
+            provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+            model_url: None,
+            model_id: Some("companion/custom--gw--my-model-max".to_string()),
+            context_window_options: Vec::new(),
+            ..LsModelConfig::default()
+        }],
+        Instant::now(),
+    );
+
+    let proxy_usage = LsModelUsage {
+        api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+        response_header: Some(LsResponseHeaderFingerprint {
+            response_id: Some("resp-custom-1".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // Catalog entry with companion/custom--<eid>--<model> and no modelUrl preserves -max and custom:<eid>.
+    let catalog_attr = resolve_attribution(
+        &LsStepMetadata {
+            generator_model: Some("MODEL_PLACEHOLDER_M1200".to_string()),
+            ..Default::default()
+        },
+        &proxy_usage,
+        &catalog,
+    );
+    assert_eq!(catalog_attr.source, "proxy");
+    assert_eq!(catalog_attr.provider, "custom:gw");
+    assert_eq!(catalog_attr.model, "my-model-max");
+
+    // Non-catalog meta.model_info.model_id with custom--<eid>--<model> and no modelUrl also preserves -max and custom:<eid>.
+    let info_attr = resolve_attribution(
+        &LsStepMetadata {
+            model_info: Some(LsModelInfo {
+                model_id: Some("custom--gw--my-model-max".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        &proxy_usage,
+        &catalog,
+    );
+    assert_eq!(info_attr.source, "proxy");
+    assert_eq!(info_attr.provider, "custom:gw");
+    assert_eq!(info_attr.model, "my-model-max");
+}

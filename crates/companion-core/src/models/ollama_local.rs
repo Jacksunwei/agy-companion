@@ -168,10 +168,7 @@ pub fn validate_ollama_local_model_id(model: &str) -> Result<(), CoreError> {
         });
     }
     let encoded_len = encode_routing_slug(
-        &CanonicalModelRef {
-            provider: ProviderId::OllamaLocal,
-            upstream_model: model.to_string(),
-        },
+        &CanonicalModelRef::new(ProviderId::OllamaLocal, model),
         None,
     )
     .len();

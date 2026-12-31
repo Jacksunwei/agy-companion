@@ -213,13 +213,7 @@ fn canonical_model_url(
     upstream_model: &str,
     effort: Option<RoutingEffort>,
 ) -> String {
-    let slug = encode_routing_slug(
-        &CanonicalModelRef {
-            provider,
-            upstream_model: upstream_model.to_string(),
-        },
-        effort,
-    );
+    let slug = encode_routing_slug(&CanonicalModelRef::new(provider, upstream_model), effort);
     format!("gemini-api://{slug}")
 }
 

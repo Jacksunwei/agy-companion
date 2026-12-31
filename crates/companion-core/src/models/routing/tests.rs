@@ -32,6 +32,12 @@ fn provider_id_wire_and_db_mappings() {
             "opencode-go",
             &["opencode-go"][..],
         ),
+        (
+            ProviderId::CustomOpenAi,
+            "custom",
+            "custom",
+            &["custom", "custom:deepseek", "custom:my-vllm-1"][..],
+        ),
     ];
 
     for (provider, wire, db, db_aliases) in cases {
@@ -165,10 +171,7 @@ fn roundtrip_bijectivity_across_all_providers_and_efforts() {
     ];
 
     for (provider, upstream) in models {
-        let target = CanonicalModelRef {
-            provider,
-            upstream_model: upstream.to_string(),
-        };
+        let target = CanonicalModelRef::new(provider, upstream);
         for effort in efforts {
             let encoded = encode_routing_slug(&target, effort);
             let try_encoded =
@@ -250,10 +253,7 @@ fn roundtrip_bijectivity_across_all_providers_and_efforts() {
     ];
 
     for (provider, upstream, effort, expected_slug) in exact_vectors {
-        let target = CanonicalModelRef {
-            provider,
-            upstream_model: upstream.to_string(),
-        };
+        let target = CanonicalModelRef::new(provider, upstream);
         assert_eq!(encode_routing_slug(&target, effort), expected_slug);
         let parsed = parse_routing_slug(expected_slug).expect("golden slug should parse");
         assert_eq!(parsed, RoutedModel { target, effort });
@@ -267,10 +267,7 @@ fn shared_domain_parity_and_max_slug_len_boundary() {
         ProviderId::OpenAiCodex,
         ProviderId::Ollama,
     ] {
-        let with_slash = CanonicalModelRef {
-            provider,
-            upstream_model: "org/model".to_string(),
-        };
+        let with_slash = CanonicalModelRef::new(provider, "org/model");
         assert!(matches!(
             try_encode_routing_slug(&with_slash, None),
             Err(RoutingSlugError::InvalidUpstreamModel(_))
@@ -283,10 +280,7 @@ fn shared_domain_parity_and_max_slug_len_boundary() {
     }
 
     for bad_or in ["missing-slash", "org/a/b", "org/model:", "ab", ""] {
-        let target = CanonicalModelRef {
-            provider: ProviderId::OpenRouter,
-            upstream_model: bad_or.to_string(),
-        };
+        let target = CanonicalModelRef::new(ProviderId::OpenRouter, bad_or);
         assert!(try_encode_routing_slug(&target, None).is_err());
         let escaped = format!("or--{}", bad_or.replace('/', "~s").replace(':', "~c"));
         assert!(parse_routing_slug(&escaped).is_err());
@@ -294,10 +288,7 @@ fn shared_domain_parity_and_max_slug_len_boundary() {
 
     let too_long_ocgo = "a".repeat(97);
     for bad_ocgo in ["Upper", "-leading-dash", "", &too_long_ocgo] {
-        let target = CanonicalModelRef {
-            provider: ProviderId::OpenCodeGo,
-            upstream_model: bad_ocgo.to_string(),
-        };
+        let target = CanonicalModelRef::new(ProviderId::OpenCodeGo, bad_ocgo);
         assert!(try_encode_routing_slug(&target, None).is_err());
         let wire = format!("ocgo--{bad_ocgo}");
         assert!(parse_routing_slug(&wire).is_err());
@@ -316,10 +307,7 @@ fn shared_domain_parity_and_max_slug_len_boundary() {
         "foo bar",
         "foo\nbar",
     ] {
-        let target = CanonicalModelRef {
-            provider: ProviderId::Gemini,
-            upstream_model: bad_upstream.to_string(),
-        };
+        let target = CanonicalModelRef::new(ProviderId::Gemini, bad_upstream);
         assert!(
             try_encode_routing_slug(&target, None).is_err(),
             "try_encode_routing_slug must reject {bad_upstream:?}"
@@ -328,10 +316,7 @@ fn shared_domain_parity_and_max_slug_len_boundary() {
 
     let ok_128 = format!("{}{}", "a".repeat(8), "~".repeat(120));
     assert_eq!(ok_128.len(), 128);
-    let target_256 = CanonicalModelRef {
-        provider: ProviderId::Gemini,
-        upstream_model: ok_128,
-    };
+    let target_256 = CanonicalModelRef::new(ProviderId::Gemini, ok_128);
     let slug_256 = try_encode_routing_slug(&target_256, None).expect("256-byte slug must succeed");
     assert_eq!(slug_256.len(), MAX_ROUTING_SLUG_LEN);
     assert_eq!(
@@ -344,10 +329,7 @@ fn shared_domain_parity_and_max_slug_len_boundary() {
 
     let over_128 = format!("{}{}", "a".repeat(7), "~".repeat(121));
     assert_eq!(over_128.len(), 128);
-    let target_257 = CanonicalModelRef {
-        provider: ProviderId::Gemini,
-        upstream_model: over_128,
-    };
+    let target_257 = CanonicalModelRef::new(ProviderId::Gemini, over_128);
     assert_eq!(
         try_encode_routing_slug(&target_257, None),
         Err(RoutingSlugError::TooLong {
@@ -365,10 +347,7 @@ fn shared_domain_parity_and_max_slug_len_boundary() {
         })
     );
 
-    let target_129 = CanonicalModelRef {
-        provider: ProviderId::Gemini,
-        upstream_model: "a".repeat(129),
-    };
+    let target_129 = CanonicalModelRef::new(ProviderId::Gemini, "a".repeat(129));
     assert!(matches!(
         try_encode_routing_slug(&target_129, None),
         Err(RoutingSlugError::InvalidUpstreamModel(_))
@@ -502,10 +481,7 @@ fn parse_routing_slug_fail_closed_and_cross_provider_acceptance() {
         assert_eq!(
             parse_routing_slug(slug).expect("explicit canonical routing must be accepted"),
             RoutedModel {
-                target: CanonicalModelRef {
-                    provider,
-                    upstream_model: upstream.to_string(),
-                },
+                target: CanonicalModelRef::new(provider, upstream),
                 effort,
             }
         );
@@ -555,10 +531,7 @@ fn parse_legacy_slug_compatibility_and_error_trait() {
 
     for (slug, provider, upstream, effort) in legacy_cases {
         let expected = RoutedModel {
-            target: CanonicalModelRef {
-                provider,
-                upstream_model: upstream.to_string(),
-            },
+            target: CanonicalModelRef::new(provider, upstream),
             effort,
         };
         assert_eq!(parse_legacy_slug(slug), Ok(expected.clone()));
@@ -584,10 +557,7 @@ fn parse_legacy_slug_compatibility_and_error_trait() {
 #[test]
 fn max_slug_len_boundary_with_effort_and_multi_char_escapes() {
     // 8 ("gemini--") + 121 * 2 ("~0") + 6 ("~ehigh") = 256 bytes (exact limit).
-    let at_256 = CanonicalModelRef {
-        provider: ProviderId::Gemini,
-        upstream_model: "~".repeat(121),
-    };
+    let at_256 = CanonicalModelRef::new(ProviderId::Gemini, "~".repeat(121));
     let encoded_256 = try_encode_routing_slug(&at_256, Some(RoutingEffort::High))
         .expect("256-byte slug with escapes and effort must succeed");
     assert_eq!(encoded_256.len(), MAX_ROUTING_SLUG_LEN);
@@ -600,10 +570,7 @@ fn max_slug_len_boundary_with_effort_and_multi_char_escapes() {
     );
 
     // 8 ("gemini--") + 121 * 2 ("~0") + 1 ("a") + 6 ("~ehigh") = 257 bytes (1 byte over).
-    let over_257 = CanonicalModelRef {
-        provider: ProviderId::Gemini,
-        upstream_model: format!("{}a", "~".repeat(121)),
-    };
+    let over_257 = CanonicalModelRef::new(ProviderId::Gemini, format!("{}a", "~".repeat(121)));
     assert_eq!(
         try_encode_routing_slug(&over_257, Some(RoutingEffort::High)),
         Err(RoutingSlugError::TooLong {
@@ -647,10 +614,7 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
         ),
     ] {
         let legacy_slug = openrouter_to_proxy_slug(id, or_effort);
-        let target = CanonicalModelRef {
-            provider: ProviderId::OpenRouter,
-            upstream_model: id.to_string(),
-        };
+        let target = CanonicalModelRef::new(ProviderId::OpenRouter, id);
         let canonical_slug =
             try_encode_routing_slug(&target, or_effort.map(Into::into)).expect("valid OR");
         assert_eq!(legacy_slug, expected_slug);
@@ -669,10 +633,7 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
     }
 
     // '~' in OpenRouter ID is rejected by both try_encode_routing_slug and parse_openrouter_proxy_slug.
-    let tilde_or = CanonicalModelRef {
-        provider: ProviderId::OpenRouter,
-        upstream_model: "vendor/model~1".to_string(),
-    };
+    let tilde_or = CanonicalModelRef::new(ProviderId::OpenRouter, "vendor/model~1");
     assert!(matches!(
         try_encode_routing_slug(&tilde_or, None),
         Err(RoutingSlugError::InvalidUpstreamModel(_))
@@ -770,10 +731,7 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
 
     // "---" / "----" and legacy vs canonical ocgo-* effort handling.
     for dash_upstream in ["-", "--"] {
-        let target = CanonicalModelRef {
-            provider: ProviderId::Gemini,
-            upstream_model: dash_upstream.to_string(),
-        };
+        let target = CanonicalModelRef::new(ProviderId::Gemini, dash_upstream);
         let encoded = try_encode_routing_slug(&target, None).expect("gemini dash slug");
         assert_eq!(
             parse_routing_slug(&encoded),
@@ -788,10 +746,7 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
         ProviderId::Ollama,
         ProviderId::OpenCodeGo,
     ] {
-        let bad_target = CanonicalModelRef {
-            provider: bad_provider,
-            upstream_model: "-".to_string(),
-        };
+        let bad_target = CanonicalModelRef::new(bad_provider, "-");
         assert!(matches!(
             try_encode_routing_slug(&bad_target, None),
             Err(RoutingSlugError::InvalidUpstreamModel(_))
@@ -805,20 +760,14 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
     assert_eq!(
         parse_routing_slug("ocgo-foo-max"),
         Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::OpenCodeGo,
-                upstream_model: "foo-max".to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::OpenCodeGo, "foo-max"),
             effort: None,
         })
     );
     assert_eq!(
         parse_routing_slug("ocgo--foo-max"),
         Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::OpenCodeGo,
-                upstream_model: "foo-max".to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::OpenCodeGo, "foo-max"),
             effort: None,
         })
     );
@@ -845,10 +794,7 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
         ),
     ] {
         let expected = RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::OpenCodeGo,
-                upstream_model: expected_upstream.to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::OpenCodeGo, expected_upstream),
             effort: expected_effort,
         };
         assert_eq!(parse_legacy_slug(legacy_ocgo), Ok(expected.clone()));
@@ -863,10 +809,7 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
         ("foo.bar", true),
         ("gemini-4-hydrogen", true),
     ] {
-        let target = CanonicalModelRef {
-            provider: ProviderId::Gemini,
-            upstream_model: upstream.to_string(),
-        };
+        let target = CanonicalModelRef::new(ProviderId::Gemini, upstream);
         let encoded_res = try_encode_routing_slug(&target, None);
         let parsed_res = parse_routing_slug(&encode_routing_slug(&target, None));
         assert_eq!(
@@ -886,30 +829,24 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
     assert_eq!(
         parse_routing_slug("or--deepseek-v4.1-flash~emedium"),
         Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::OpenRouter,
-                upstream_model: "deepseek-v4.1-flash".to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::OpenRouter, "deepseek-v4.1-flash"),
             effort: Some(RoutingEffort::Medium),
         })
     );
     assert_eq!(
         parse_routing_slug("or--deepseek~sdeepseek-v4.1-flash-1214~ehigh"),
         Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::OpenRouter,
-                upstream_model: "deepseek/deepseek-v4.1-flash-1214".to_string(),
-            },
+            target: CanonicalModelRef::new(
+                ProviderId::OpenRouter,
+                "deepseek/deepseek-v4.1-flash-1214"
+            ),
             effort: Some(RoutingEffort::High),
         })
     );
     assert_eq!(
         parse_routing_slug("ollama--deepseek-v4.1-flash~ehigh"),
         Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::Ollama,
-                upstream_model: "deepseek-v4.1-flash".to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::Ollama, "deepseek-v4.1-flash"),
             effort: Some(RoutingEffort::High),
         })
     );
@@ -917,4 +854,178 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
         parse_routing_slug("or--claude-sonnet~ehigh"),
         Err(RoutingSlugError::InvalidUpstreamModel(_))
     ));
+}
+
+#[test]
+fn custom_openai_routing_slug_bijectivity_and_validation() {
+    let cases = [
+        (
+            "deepseek",
+            "deepseek-reasoner",
+            None,
+            "custom--deepseek--deepseek-reasoner",
+        ),
+        (
+            "my-vllm",
+            "meta-llama/Llama-3.3-70B",
+            Some(RoutingEffort::High),
+            "custom--my-vllm--meta-llama~sLlama-3.3-70B~ehigh",
+        ),
+        ("gw", "my--model--v2", None, "custom--gw--my--model--v2"),
+        (
+            "gw",
+            "my--model--v2:128",
+            Some(RoutingEffort::High),
+            "custom--gw--my--model--v2~c128~ehigh",
+        ),
+        (
+            "gw",
+            "my~model--v2:free",
+            Some(RoutingEffort::Medium),
+            "custom--gw--my~0model--v2~cfree~emedium",
+        ),
+        (
+            "gw",
+            "--leading-double-dash",
+            None,
+            "custom--gw----leading-double-dash",
+        ),
+    ];
+
+    for (endpoint_id, upstream, effort, expected_slug) in cases {
+        let target = CanonicalModelRef::custom(endpoint_id, upstream);
+        assert_eq!(target.db_provider_key(), format!("custom:{endpoint_id}"));
+        let encoded = encode_routing_slug(&target, effort);
+        assert_eq!(encoded, expected_slug);
+        assert_eq!(
+            try_encode_routing_slug(&target, effort),
+            Ok(encoded.clone())
+        );
+        let parsed = parse_routing_slug(&encoded).expect("custom slug parses");
+        assert_eq!(parsed.target, target);
+        assert_eq!(parsed.effort, effort);
+    }
+
+    // Built-in db_provider_key borrows static str
+    assert_eq!(
+        CanonicalModelRef::new(ProviderId::Gemini, "gemini-helium").db_provider_key(),
+        "gemini"
+    );
+    assert_eq!(
+        CanonicalModelRef::new(ProviderId::OpenAiCodex, "gpt-6.2-sol").db_provider_key(),
+        "openai-codex"
+    );
+
+    // CustomOpenAi without endpoint_id fails try_encode_routing_slug; built-in with endpoint_id fails
+    assert!(matches!(
+        try_encode_routing_slug(&CanonicalModelRef::new(ProviderId::CustomOpenAi, "m"), None),
+        Err(RoutingSlugError::InvalidUpstreamModel(_))
+    ));
+    for (builtin_provider, sample_model) in [
+        (ProviderId::Gemini, "gemini-helium"),
+        (ProviderId::OpenAiCodex, "gpt-6.2-sol"),
+        (ProviderId::Ollama, "gemma4:31b"),
+        (ProviderId::OllamaLocal, "qwen3:32b"),
+        (ProviderId::OpenRouter, "anthropic/claude-sonnet-5.5"),
+        (ProviderId::OpenCodeGo, "deepseek-v4.1-flash"),
+    ] {
+        let bad_builtin = CanonicalModelRef {
+            provider: builtin_provider,
+            upstream_model: sample_model.to_string(),
+            endpoint_id: Some("deepseek".to_string()),
+        };
+        assert!(
+            matches!(
+                try_encode_routing_slug(&bad_builtin, None),
+                Err(RoutingSlugError::InvalidUpstreamModel(_))
+            ),
+            "built-in provider {builtin_provider:?} with endpoint_id must be rejected"
+        );
+    }
+
+    // Invalid endpoint_id in try_encode_routing_slug (--, uppercase, _, ~, leading/trailing -, empty, >32)
+    let over_32_eid = "a".repeat(33);
+    for bad_eid in [
+        "",
+        "my--gw",
+        "DeepSeek",
+        "bad_id",
+        "a~b",
+        "-lead",
+        "trail-",
+        over_32_eid.as_str(),
+    ] {
+        assert!(
+            matches!(
+                try_encode_routing_slug(&CanonicalModelRef::custom(bad_eid, "model"), None),
+                Err(RoutingSlugError::InvalidUpstreamModel(_))
+            ),
+            "try_encode_routing_slug must reject endpoint_id '{bad_eid}'"
+        );
+    }
+
+    // Unambiguous split: `custom--trail---deepseek-chat` decodes uniquely to endpoint "trail" + model "-deepseek-chat"
+    // (never "trail-" because endpoint IDs cannot end with '-' or contain '--').
+    assert_eq!(
+        parse_routing_slug("custom--trail---deepseek-chat").unwrap(),
+        RoutedModel {
+            target: CanonicalModelRef::custom("trail", "-deepseek-chat"),
+            effort: None,
+        }
+    );
+
+    // Invalid endpoint_ids or missing model separator fail closed
+    for bad_slug in [
+        "custom--",
+        "custom--deepseek",
+        "custom--trail-",
+        "custom--deepseek--",
+        "custom--deepseek--~ehigh",
+        "custom--DeepSeek--deepseek-chat",
+        "custom--bad_id--deepseek-chat",
+        "custom--a~b--deepseek-chat",
+        "custom---lead--deepseek-chat",
+        "custom--a--b--", // endpoint "a", model "b--" is valid!
+        &format!("custom--{}--model", "a".repeat(33)),
+        "custom--deepseek--foo..bar",
+        "custom--deepseek--.",
+        "custom--deepseek--..",
+        "CUSTOM--deepseek--model",
+    ] {
+        if bad_slug == "custom--a--b--" {
+            // Confirm `a` + `b--` actually round-trips cleanly as upstream "b--".
+            let parsed = parse_routing_slug(bad_slug).expect("valid custom slug");
+            assert_eq!(parsed.target, CanonicalModelRef::custom("a", "b--"));
+            continue;
+        }
+        assert!(
+            parse_routing_slug(bad_slug).is_err(),
+            "expected error for '{bad_slug}'"
+        );
+    }
+
+    // Max slug length boundary (256 passes, 257 fails on both encode and parse)
+    // "custom--e--" = 11 bytes + 122 * 2 ("~0") + 1 ("a") = 256 bytes
+    let at_256 = CanonicalModelRef::custom("e", format!("{}a", "~".repeat(122)));
+    let slug_256 = try_encode_routing_slug(&at_256, None).expect("256-byte custom slug passes");
+    assert_eq!(slug_256.len(), MAX_ROUTING_SLUG_LEN);
+    assert_eq!(parse_routing_slug(&slug_256).unwrap().target, at_256);
+
+    let over_257 = CanonicalModelRef::custom("e", "~".repeat(123));
+    assert_eq!(
+        try_encode_routing_slug(&over_257, None),
+        Err(RoutingSlugError::TooLong {
+            len: MAX_ROUTING_SLUG_LEN + 1,
+            max: MAX_ROUTING_SLUG_LEN,
+        })
+    );
+    let raw_257 = encode_routing_slug(&over_257, None);
+    assert_eq!(raw_257.len(), MAX_ROUTING_SLUG_LEN + 1);
+    assert_eq!(
+        parse_routing_slug(&raw_257),
+        Err(RoutingSlugError::TooLong {
+            len: MAX_ROUTING_SLUG_LEN + 1,
+            max: MAX_ROUTING_SLUG_LEN,
+        })
+    );
 }

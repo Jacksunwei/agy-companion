@@ -3,7 +3,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +16,13 @@ use crate::fs_safe::{
 use crate::redaction::mask_account_id;
 use crate::validation::{ApiKey, is_placeholder_api_key, is_printable_ascii_with_space};
 
+mod custom_endpoints;
 mod openrouter;
 
+pub use custom_endpoints::{
+    CustomEndpointCredentials, CustomEndpointsCredentials, custom_endpoint_auth_path,
+    parse_custom_endpoint_auth_filename, validate_custom_endpoint_api_key,
+};
 pub use openrouter::{
     MAX_OPENROUTER_API_KEY_BYTES, OPENROUTER_AUTH_FILENAME, OPENROUTER_CREDENTIALS_SCHEMA_VERSION,
     OpenRouterCredentials, openrouter_auth_path, validate_openrouter_api_key,
@@ -772,24 +777,12 @@ struct CodexMutationLock(File);
 
 impl CodexMutationLock {
     fn acquire(auth_dir: &Path) -> Result<Self, CoreError> {
-        let (file, path) = open_codex_lock_file(auth_dir, CODEX_MUTATION_LOCK_FILENAME)?;
-        let deadline = Instant::now() + CODEX_MUTATION_LOCK_TIMEOUT;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Self(file)),
-                Err(TryLockError::WouldBlock) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(CoreError::Io {
-                            path,
-                            source: ErrorKind::TimedOut.into(),
-                        });
-                    }
-                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
-                }
-                Err(TryLockError::Error(source)) => return Err(CoreError::Io { path, source }),
-            }
-        }
+        custom_endpoints::acquire_auth_mutation_lock(
+            auth_dir,
+            CODEX_MUTATION_LOCK_FILENAME,
+            CODEX_MUTATION_LOCK_TIMEOUT,
+        )
+        .map(Self)
     }
 }
 
@@ -874,6 +867,43 @@ pub trait AuthStore: Send + Sync {
         })
     }
     fn clear_opencode_go(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn load_custom_endpoints_credentials(
+        &self,
+    ) -> Result<Option<CustomEndpointsCredentials>, CoreError> {
+        Ok(None)
+    }
+    fn load_custom_endpoint_api_key(
+        &self,
+        _endpoint_id: &str,
+    ) -> Result<Option<SecretString>, CoreError> {
+        Ok(None)
+    }
+    fn custom_endpoint_stamp(&self, _endpoint_id: &str) -> Option<FileStamp> {
+        None
+    }
+    fn save_custom_endpoints_credentials(
+        &self,
+        _creds: &CustomEndpointsCredentials,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::InvalidAuthCredentials {
+            reason: "this credential store does not support custom endpoint keys".to_string(),
+        })
+    }
+    fn clear_custom_endpoints_credentials(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn set_custom_endpoint_api_key(
+        &self,
+        _endpoint_id: &str,
+        _api_key: SecretString,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::InvalidAuthCredentials {
+            reason: "this credential store does not support custom endpoint keys".to_string(),
+        })
+    }
+    fn remove_custom_endpoint_api_key(&self, _endpoint_id: &str) -> Result<(), CoreError> {
         Ok(())
     }
 }
@@ -1272,6 +1302,46 @@ impl AuthStore for FileAuthStore {
             Err(source) => Err(CoreError::Io { path, source }),
         }
     }
+
+    fn custom_endpoint_stamp(&self, endpoint_id: &str) -> Option<FileStamp> {
+        Some(self.inspect_custom_endpoint_stamp(endpoint_id))
+    }
+
+    fn load_custom_endpoint_api_key(
+        &self,
+        endpoint_id: &str,
+    ) -> Result<Option<SecretString>, CoreError> {
+        self.load_custom_endpoint_file(endpoint_id)
+    }
+
+    fn load_custom_endpoints_credentials(
+        &self,
+    ) -> Result<Option<CustomEndpointsCredentials>, CoreError> {
+        self.load_custom_endpoints_file()
+    }
+
+    fn save_custom_endpoints_credentials(
+        &self,
+        creds: &CustomEndpointsCredentials,
+    ) -> Result<(), CoreError> {
+        self.save_custom_endpoints_file(creds)
+    }
+
+    fn clear_custom_endpoints_credentials(&self) -> Result<(), CoreError> {
+        self.clear_custom_endpoints_file()
+    }
+
+    fn set_custom_endpoint_api_key(
+        &self,
+        endpoint_id: &str,
+        api_key: SecretString,
+    ) -> Result<(), CoreError> {
+        self.set_custom_endpoint_api_key_file(endpoint_id, api_key)
+    }
+
+    fn remove_custom_endpoint_api_key(&self, endpoint_id: &str) -> Result<(), CoreError> {
+        self.remove_custom_endpoint_api_key_file(endpoint_id)
+    }
 }
 
 /// In-memory `AuthStore` for fast hermetic unit tests.
@@ -1282,6 +1352,7 @@ pub struct MemoryAuthStore {
     ollama: RwLock<Option<OllamaCredentials>>,
     openrouter: RwLock<Option<OpenRouterCredentials>>,
     opencode_go: RwLock<Option<OpenCodeGoCredentials>>,
+    custom_endpoints: RwLock<Option<CustomEndpointsCredentials>>,
 }
 
 impl MemoryAuthStore {
@@ -1296,6 +1367,7 @@ impl MemoryAuthStore {
             ollama: RwLock::new(None),
             openrouter: RwLock::new(None),
             opencode_go: RwLock::new(None),
+            custom_endpoints: RwLock::new(None),
         }
     }
 
@@ -1306,6 +1378,7 @@ impl MemoryAuthStore {
             ollama: RwLock::new(None),
             openrouter: RwLock::new(None),
             opencode_go: RwLock::new(None),
+            custom_endpoints: RwLock::new(None),
         }
     }
 
@@ -1316,6 +1389,7 @@ impl MemoryAuthStore {
             ollama: RwLock::new(Some(OllamaCredentials::new(api_key))),
             openrouter: RwLock::new(None),
             opencode_go: RwLock::new(None),
+            custom_endpoints: RwLock::new(None),
         }
     }
 
@@ -1326,6 +1400,7 @@ impl MemoryAuthStore {
             ollama: RwLock::new(Some(creds)),
             openrouter: RwLock::new(None),
             opencode_go: RwLock::new(None),
+            custom_endpoints: RwLock::new(None),
         }
     }
 
@@ -1336,6 +1411,7 @@ impl MemoryAuthStore {
             ollama: RwLock::new(None),
             openrouter: RwLock::new(Some(OpenRouterCredentials::new(api_key))),
             opencode_go: RwLock::new(None),
+            custom_endpoints: RwLock::new(None),
         }
     }
 
@@ -1346,6 +1422,7 @@ impl MemoryAuthStore {
             ollama: RwLock::new(None),
             openrouter: RwLock::new(Some(creds)),
             opencode_go: RwLock::new(None),
+            custom_endpoints: RwLock::new(None),
         }
     }
 }
@@ -1457,6 +1534,42 @@ impl AuthStore for MemoryAuthStore {
         let mut guard = self.opencode_go.write().unwrap_or_else(|e| e.into_inner());
         *guard = None;
         Ok(())
+    }
+
+    fn load_custom_endpoint_api_key(
+        &self,
+        endpoint_id: &str,
+    ) -> Result<Option<SecretString>, CoreError> {
+        self.load_custom_endpoint_mem(endpoint_id)
+    }
+
+    fn load_custom_endpoints_credentials(
+        &self,
+    ) -> Result<Option<CustomEndpointsCredentials>, CoreError> {
+        self.load_custom_endpoints_mem()
+    }
+
+    fn save_custom_endpoints_credentials(
+        &self,
+        creds: &CustomEndpointsCredentials,
+    ) -> Result<(), CoreError> {
+        self.save_custom_endpoints_mem(creds)
+    }
+
+    fn clear_custom_endpoints_credentials(&self) -> Result<(), CoreError> {
+        self.clear_custom_endpoints_mem()
+    }
+
+    fn set_custom_endpoint_api_key(
+        &self,
+        endpoint_id: &str,
+        api_key: SecretString,
+    ) -> Result<(), CoreError> {
+        self.set_custom_endpoint_api_key_mem(endpoint_id, api_key)
+    }
+
+    fn remove_custom_endpoint_api_key(&self, endpoint_id: &str) -> Result<(), CoreError> {
+        self.remove_custom_endpoint_api_key_mem(endpoint_id)
     }
 }
 

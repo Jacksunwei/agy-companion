@@ -9,6 +9,8 @@ last_verified: 2026-12-20
 - **Scope:** Canonical routing types (`ProviderId`, `CanonicalModelRef`, `RoutedModel`) and bijective wire slug codec in `companion-core`, single-point proxy dispatch and AI Studio path rewriting in `companion-proxy`, `companion-providers` boundary cleanup, `ls_collector` and `companion-cli models --json` alignment, zero stored-data migration guarantees (`config.json`, `usage.db`, `openrouter-quota.db`, `MODEL_PLACEHOLDER_M*` slots), and OpenCode Go read-side normalization / UI pricing alignment.
 
 > **Update (2026-12):** `GeminiAdapter<AiStudioDialect>` later replaced AI Studio byte-for-byte pass-through and reactive `routes/thought_sig.rs` `400` retry with proactive canonical normalization and `agyc:aistudio:v1:` thought-signature isolation (while `routes/thought_sig.rs` now sanitizes foreign `agyc:*` signatures on CloudCode generation ingress). Historical context below is preserved verbatim.
+>
+> **Update (2026-12):** [`ProviderId::CustomOpenAi`](../design/custom-openai-endpoints.md) later extended `CanonicalModelRef` with `endpoint_id: Option<String>` and the bijective `custom--<endpoint_id>--<escaped_upstream>[~e<effort>]` wire routing slug (requiring validated `endpoint_id`s without `--` or `~` so `split_once("--")` remains unambiguous and `"custom:<endpoint_id>"` attributes usage cleanly in `usage.db`).
 
 ---
 

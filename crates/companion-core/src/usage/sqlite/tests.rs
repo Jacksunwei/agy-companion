@@ -3677,3 +3677,142 @@ fn sqlite_reconciliation_preserves_non_zero_output_and_reasoning_tokens_both_ord
         assert_eq!(row.reasoning_tokens, 40);
     }
 }
+
+#[test]
+fn custom_openai_usage_rows_are_exempt_from_normalizer_and_decode_slugs_in_queries() {
+    use chrono::{DateTime, Utc};
+
+    let tmp = TempDir::new().expect("tempdir");
+    let db_dir = tmp.path().join("usage");
+    fs::create_dir_all(&db_dir).expect("mkdir");
+    let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+    let root_cid = "00000000-0000-0000-0000-000000000301";
+    let child_cid = "00000000-0000-0000-0000-000000000302";
+
+    {
+        let conn = Connection::open(&db_path).expect("open raw db");
+        conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+        conn.execute(
+            "INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source, response_id, conversation_id, parent_conversation_id,
+                model_display_name, telemetry_source, project
+            ) VALUES
+            ('2026-12-08T10:00:00Z', 'req-custom-raw', 'custom:gw', 'qwen4-max', 1000, 100, 200, 10, 100, 'proxy', 'r-cust-1', ?1, NULL, 'Qwen4 Max', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:01:00Z', 'req-custom-slug', 'custom:gw', 'custom--gw--qwen4-max~ehigh', 2000, 300, 400, 20, 300, 'proxy', 'r-cust-2', ?2, ?1, 'Qwen4 Max', 'ls', '/workspace/demo'),
+            ('2026-12-08T10:01:30Z', 'req-custom-r1-slug', 'custom:gw', 'custom--gw--deepseek-r1~c70b~ehigh', 400, 40, 0, 10, 120, 'proxy', 'r-cust-r1', ?1, NULL, 'DeepSeek R1 70B', 'ls', '/workspace/demo'),
+            ('2026-12-08T10:02:00Z', 'req-custom-ds', 'custom:deepseek', 'deepseek-reasoner-high', 500, 50, 0, 5, 150, 'proxy', 'r-cust-3', ?1, NULL, 'DeepSeek R1', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:03:00Z', 'req-custom-gemini-suffix', 'custom:gw', 'gemini-4-neon-high', 250, 25, 0, 0, 90, 'proxy', 'r-cust-4', ?1, NULL, 'Custom Neon', 'proxy', '/workspace/demo')",
+            params![root_cid, child_cid],
+        )
+        .expect("seed custom endpoint rows");
+
+        conn.execute(
+            "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc) VALUES
+            ('custom:gw', 'gemini-4-neon-high', 128000, '2026-12-08T10:03:00Z'),
+            ('custom:gw', 'custom--gw--deepseek-r1~c70b~ehigh', 128000, '2026-12-08T10:01:30Z')",
+            [],
+        )
+        .expect("seed custom observed_models");
+    }
+
+    let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+    assert_eq!(
+        sink.normalize_historical_rows().expect("normalize"),
+        0,
+        "custom:* rows must never be mutated by Antigravity historical normalization"
+    );
+
+    // Verify raw SQLite disk rows under custom:* were left untouched
+    {
+        let conn = Connection::open(&db_path).expect("reopen raw db");
+        let mut stmt = conn
+            .prepare("SELECT request_id, model FROM usage_events WHERE provider LIKE 'custom:%' ORDER BY request_id ASC")
+            .expect("prepare");
+        let raw_rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(
+            raw_rows,
+            vec![
+                (
+                    "req-custom-ds".to_string(),
+                    "deepseek-reasoner-high".to_string()
+                ),
+                (
+                    "req-custom-gemini-suffix".to_string(),
+                    "gemini-4-neon-high".to_string()
+                ),
+                (
+                    "req-custom-r1-slug".to_string(),
+                    "custom--gw--deepseek-r1~c70b~ehigh".to_string()
+                ),
+                ("req-custom-raw".to_string(), "qwen4-max".to_string()),
+                (
+                    "req-custom-slug".to_string(),
+                    "custom--gw--qwen4-max~ehigh".to_string()
+                ),
+            ]
+        );
+    }
+
+    let events = sink.read_all_events().expect("read events");
+    assert_eq!(events[0].model, "qwen4-max");
+    assert_eq!(events[1].model, "qwen4-max");
+    assert_eq!(events[2].model, "deepseek-r1:70b");
+    assert_eq!(events[3].model, "deepseek-reasoner-high");
+    assert_eq!(events[4].model, "gemini-4-neon-high");
+
+    let observed = sink.load_all_observed_models().expect("observed models");
+    assert_eq!(
+        observed
+            .iter()
+            .map(|m| (m.provider.as_str(), m.model.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("custom:gw", "deepseek-r1:70b"),
+            ("custom:gw", "gemini-4-neon-high"),
+        ]
+    );
+
+    let now = DateTime::parse_from_rfc3339("2026-12-08T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let summary =
+        crate::usage::query_usage_summary_at(&db_dir, UsageRange::Days7, now).expect("summary");
+    assert_eq!(summary.by_model.len(), 4);
+    assert_eq!(summary.by_model[0].key, "qwen4-max");
+    assert_eq!(summary.by_model[0].requests, 2);
+    assert_eq!(summary.by_model[0].input_tokens, 3000);
+    assert_eq!(summary.by_model[1].key, "deepseek-reasoner-high");
+    assert_eq!(summary.by_model[2].key, "deepseek-r1:70b");
+    assert_eq!(summary.by_model[3].key, "gemini-4-neon-high");
+    assert_eq!(summary.by_provider.len(), 2);
+
+    let session =
+        crate::usage::query_session_usage_at(&db_dir, root_cid, now).expect("session usage");
+    assert_eq!(session.by_model.len(), 4);
+    let qwen = session
+        .by_model
+        .iter()
+        .find(|r| r.model == "qwen4-max")
+        .expect("qwen4-max row");
+    assert_eq!(qwen.requests, 2);
+    assert_eq!(qwen.subagent.as_ref().expect("subagent").requests, 1);
+    assert!(
+        session
+            .by_model
+            .iter()
+            .any(|r| r.model == "deepseek-r1:70b")
+    );
+    assert!(
+        session
+            .by_model
+            .iter()
+            .any(|r| r.model == "gemini-4-neon-high")
+    );
+}
