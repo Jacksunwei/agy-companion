@@ -220,6 +220,17 @@ function buildOllamaQuotaItems(snap: OllamaBalanceSnapshot | null | undefined): 
       valText: `${formatExactUsd(balance)} / ${formatCapUsd(snap.included.allowance_usd)}`,
     });
   }
+  if (
+    snap.purchased_balance_usd != null &&
+    Number.isFinite(snap.purchased_balance_usd) &&
+    snap.purchased_balance_usd > 0
+  ) {
+    items.push({
+      label: "Extra",
+      pct: null,
+      valText: formatExactUsd(snap.purchased_balance_usd),
+    });
+  }
   if (snap.session && Number.isFinite(snap.session.remaining_percent)) {
     const pct = Math.max(0, Math.min(100, snap.session.remaining_percent));
     items.push({ label: "Ses", pct, valText: formatPctText(pct) });
@@ -511,8 +522,14 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       row.dataset.settingsRow = `custom:${ep.id}`;
 
       const ic = el("span", "row-icon ic-brand");
-      const customHint = `${ep.preset ?? ""} ${ep.name} ${ep.base_url}`.trim();
-      ic.append(createProviderLogoSvg("custom", { size: 15, customHint }));
+      const customHint = `${ep.preset ?? ""} ${ep.name}`.trim();
+      ic.append(
+        createProviderLogoSvg("custom", {
+          size: 15,
+          baseUrl: ep.base_url,
+          customHint,
+        }),
+      );
 
       const main = el("div", "row-main");
       const topLine = el("div", "row-top-line");
@@ -635,13 +652,18 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
     const ollamaLocal = snap?.config.providers.ollama_local ?? DEFAULT_OLLAMA_LOCAL_CONFIG;
     const ollamaLocalOn = ollamaLocal.enabled === true;
     const ollamaLocalCount = ollamaLocal.enabled_models.length;
-    const ollamaParts: string[] = [];
-    if (ollamaCloudOn) ollamaParts.push(`Cloud ${ollamaCloudCount}`);
-    if (ollamaLocalOn) ollamaParts.push(`Local ${ollamaLocalCount}`);
-    if (ollamaParts.length > 0) {
-      updateRowMeta(ollamaRow, "ok", ollamaParts.join(" \u00b7 "));
+    if (ollamaCloudOn && ollamaLocalOn) {
+      updateRowMeta(
+        ollamaRow,
+        "ok",
+        `${formatModelCount(ollamaCloudCount + ollamaLocalCount)} (cloud & local)`,
+      );
+    } else if (ollamaCloudOn) {
+      updateRowMeta(ollamaRow, "ok", `${formatModelCount(ollamaCloudCount)} (cloud)`);
+    } else if (ollamaLocalOn) {
+      updateRowMeta(ollamaRow, "ok", `${formatModelCount(ollamaLocalCount)} (local)`);
     } else {
-      updateRowMeta(ollamaRow, "muted", "Off");
+      updateRowMeta(ollamaRow, "muted", "Not set");
     }
     updateRowQuotaItems(
       ollamaRow,

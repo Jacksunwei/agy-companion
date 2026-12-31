@@ -233,9 +233,10 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     title: string,
     logoId: KnownProviderLogoId | "gear",
     customHint?: string,
+    baseUrl?: string,
   ): void => {
     hdrTitleEl.textContent = title;
-    const sig = `${logoId}:${customHint ?? ""}`;
+    const sig = `${logoId}:${baseUrl ?? ""}:${customHint ?? ""}`;
     if (sig === lastHeaderBrandSig) return;
     lastHeaderBrandSig = sig;
     if (logoId === "gear") {
@@ -247,7 +248,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     } else {
       hdrIconSlot.className = "detail-hdr-icon";
       hdrIconSlot.replaceChildren(
-        createProviderLogoSvg(logoId, { size: 13, customHint }),
+        createProviderLogoSvg(logoId, { size: 13, baseUrl, customHint }),
       );
     }
   };
@@ -296,8 +297,8 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       const ep = state?.snapshot?.config.providers.custom_endpoints?.find(
         (e) => e.id === targetId,
       );
-      const hint = ep ? `${ep.preset ?? ""} ${ep.name} ${ep.base_url}`.trim() : "";
-      setHeaderBrand(ep?.name ?? targetId, "custom", hint);
+      const hint = ep ? `${ep.preset ?? ""} ${ep.name}`.trim() : "";
+      setHeaderBrand(ep?.name ?? targetId, "custom", hint, ep?.base_url);
       customEndpointsCard.setDetailFilter({ kind: "endpoint", id: targetId });
     } else if (kind === "custom-add") {
       setHeaderBrand("Add Endpoint", "custom");

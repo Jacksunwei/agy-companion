@@ -165,6 +165,84 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(ceRow.querySelector(".row-status-meta")?.textContent, "1 model");
     assert.equal(ceRow.textContent.includes("Loopback"), false);
 
+    // Ollama unified Level-1 status copy across Cloud & Local / Cloud / Local / Not set
+    const ollamaMeta = () =>
+      master.querySelector('[data-settings-row="ollama"] .row-status-meta')?.textContent;
+    assert.equal(ollamaMeta(), "2 models (cloud & local)");
+    view.update(
+      makeState({
+        snapshot: {
+          ...snap,
+          config: {
+            ...snap.config,
+            providers: {
+              ...snap.config.providers,
+              ollama_local: {
+                enabled: false,
+                base_url: "http://127.0.0.1:11434",
+                enabled_models: [],
+                timeout_secs: 300,
+                num_ctx: null,
+              },
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(ollamaMeta(), "1 model (cloud)");
+    view.update(
+      makeState({
+        snapshot: {
+          ...snap,
+          config: {
+            ...snap.config,
+            providers: {
+              ...snap.config.providers,
+              ollama: {
+                ...snap.config.providers.ollama,
+                api_key_configured: false,
+                api_key_hint: null,
+              },
+              ollama_local: {
+                enabled: true,
+                base_url: "http://127.0.0.1:11434",
+                enabled_models: ["qwen3:8b"],
+                timeout_secs: 300,
+                num_ctx: null,
+              },
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(ollamaMeta(), "1 model (local)");
+    view.update(
+      makeState({
+        snapshot: {
+          ...snap,
+          config: {
+            ...snap.config,
+            providers: {
+              ...snap.config.providers,
+              ollama: {
+                ...snap.config.providers.ollama,
+                api_key_configured: false,
+                api_key_hint: null,
+              },
+              ollama_local: {
+                enabled: false,
+                base_url: "http://127.0.0.1:11434",
+                enabled_models: [],
+                timeout_secs: 300,
+                num_ctx: null,
+              },
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(ollamaMeta(), "Not set");
+
     // Inline Auto-check for updates toggle calls action without drilling into Detail
     const autoRow = master.querySelector('[data-settings-row="auto-check-updates"]')!;
     const sw = autoRow.querySelector('button[role="switch"]')!;
@@ -235,6 +313,37 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     // AI Studio & Custom Endpoints must NOT render quota micro-bars
     assert.equal(getItems("gemini").length, 0);
     assert.equal(getItems("custom:deepseek").length, 0);
+
+    // Ollama: purchased credits show as "Extra" even when included balance is $0.00
+    view.update(
+      makeState({
+        snapshot: {
+          ...snap,
+          ollama_balance: {
+            snapshot: {
+              included: {
+                balance_usd: 0,
+                allowance_usd: 20,
+              },
+              purchased_balance_usd: 12.5,
+              session: null,
+              weekly: null,
+            },
+            fetched_at_ms: 1_760_000_000_000,
+            next_allowed_poll_at_ms: 1_760_060_000_000,
+            last_error: null,
+            last_attempt_at_ms: 1_760_000_000_000,
+            refreshing: false,
+          },
+        },
+      }),
+    );
+    const ollamaCreditItems = getItems("ollama");
+    assert.equal(ollamaCreditItems.length, 2);
+    assert.equal(ollamaCreditItems[0].querySelector(".l1-q-lbl")?.textContent, "Inc");
+    assert.equal(ollamaCreditItems[0].querySelector(".l1-q-val")?.textContent, "$0.00 / $20");
+    assert.equal(ollamaCreditItems[1].querySelector(".l1-q-lbl")?.textContent, "Extra");
+    assert.equal(ollamaCreditItems[1].querySelector(".l1-q-val")?.textContent, "$12.50");
 
     tooltip.destroy();
   });

@@ -20,6 +20,7 @@ export type KnownProviderLogoId =
 
 export interface ProviderLogoOptions {
   size?: number;
+  baseUrl?: string;
   customHint?: string;
   className?: string;
 }
@@ -135,7 +136,20 @@ const LOGOS: Record<LogoKey, LogoDef> = {
   },
 };
 
+const DOMAIN_LOGO_REGISTRY: ReadonlyArray<readonly [domain: string, key: LogoKey]> = [
+  ["opencode.ai", "opencode"], ["deepseek.com", "deepseek"], ["openai.com", "openai"],
+  ["anthropic.com", "claude"], ["generativelanguage.googleapis.com", "gemini"],
+  ["openrouter.ai", "openrouter"], ["ollama.com", "ollama"], ["mistral.ai", "mistral"],
+  ["dashscope.aliyuncs.com", "qwen"], ["dashscope-intl.aliyuncs.com", "qwen"], ["qwen.ai", "qwen"],
+  ["moonshot.cn", "kimi"], ["moonshot.ai", "kimi"], ["kimi.com", "kimi"],
+  ["bigmodel.cn", "zai"], ["z.ai", "zai"],
+  ["minimax.chat", "minimax"], ["minimaxi.chat", "minimax"], ["minimax.io", "minimax"], ["minimaxi.com", "minimax"],
+  ["x.ai", "xai"], ["nvidia.com", "nvidia"], ["llama.com", "meta"],
+];
+
 const CUSTOM_HINT_RULES: ReadonlyArray<readonly [RegExp, LogoKey]> = [
+  [/opencode/i, "opencode"],
+  [/openrouter/i, "openrouter"],
   [/deepseek/i, "deepseek"],
   [/mistral/i, "mistral"],
   [/qwen|dashscope|bailian|alibaba/i, "qwen"],
@@ -146,28 +160,43 @@ const CUSTOM_HINT_RULES: ReadonlyArray<readonly [RegExp, LogoKey]> = [
   [/(?:^|[^a-z0-9])(?:meta|llama)(?:[^a-z0-9]|$)/i, "meta"],
   [/nvidia|nemotron/i, "nvidia"],
   [/claude|anthropic/i, "claude"],
-  [/openai|codex/i, "openai"],
   [/gemini|generativelanguage/i, "gemini"],
-  [/openrouter/i, "openrouter"],
-  [/opencode/i, "opencode"],
   [/ollama/i, "ollama"],
+  [/openai|codex/i, "openai"],
 ];
 
 let nextLogoInstanceId = 0;
 
-function matchCustomHint(hint: string | undefined): LogoKey {
-  const trimmed = hint?.trim();
-  if (!trimmed) return "custom";
+function matchDomainRegistry(baseUrl: string | undefined, hint: string | undefined): LogoKey | null {
+  const candidate = baseUrl?.trim() || hint?.match(/https?:\/\/\S+/i)?.[0];
+  if (!candidate) return null;
+  let host = "";
+  try {
+    host = new URL(candidate).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  for (const [domain, key] of DOMAIN_LOGO_REGISTRY) {
+    if (host === domain || host.endsWith(`.${domain}`)) return key;
+  }
+  return null;
+}
+
+function matchCustomHint(baseUrl: string | undefined, hint: string | undefined): LogoKey {
+  const byDomain = matchDomainRegistry(baseUrl, hint);
+  if (byDomain) return byDomain;
+  const cleaned = hint?.replace(/openai[-_ ]compatible/gi, " ").trim();
+  if (!cleaned) return "custom";
   for (const [pattern, key] of CUSTOM_HINT_RULES) {
-    if (pattern.test(trimmed)) return key;
+    if (pattern.test(cleaned)) return key;
   }
   return "custom";
 }
 
-function resolveLogoKey(id: KnownProviderLogoId, customHint?: string): LogoKey {
+function resolveLogoKey(id: KnownProviderLogoId, options?: ProviderLogoOptions): LogoKey {
   if (id === "codex") return "openai";
   if (id === "opencode-go") return "opencode";
-  if (id === "custom") return matchCustomHint(customHint);
+  if (id === "custom") return matchCustomHint(options?.baseUrl, options?.customHint);
   if (id === "antigravity") return "custom";
   return id;
 }
@@ -217,7 +246,7 @@ export function createProviderLogoSvg(
     return svg;
   }
 
-  const def = LOGOS[resolveLogoKey(id, options?.customHint)];
+  const def = LOGOS[resolveLogoKey(id, options)];
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("width", "24");
   svg.setAttribute("height", "24");

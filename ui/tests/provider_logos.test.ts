@@ -133,6 +133,55 @@ test("detects vendor marks from customHint name or baseUrl and falls back to cus
   }
 });
 
+test("prioritizes domain registry over generic hints and ignores openai-compatible", (t) => {
+  const env = installFakeDom();
+  t.after(() => env.teardown());
+
+  const fallback = createProviderLogoSvg("custom") as unknown as FakeElement;
+  const fallbackD = fallback.querySelector("path")?.getAttribute("d") ?? "";
+  const opencodeD =
+    (createProviderLogoSvg("opencode-go") as unknown as FakeElement).querySelector("path")?.getAttribute("d") ?? "";
+  const deepseekD =
+    (createProviderLogoSvg("custom", { customHint: "deepseek" }) as unknown as FakeElement)
+      .querySelector("path")
+      ?.getAttribute("d") ?? "";
+
+  // Explicit baseUrl wins even when customHint contains "openai-compatible"
+  const ocgogo = createProviderLogoSvg("custom", {
+    baseUrl: "https://opencode.ai/zen/go/v1",
+    customHint: "openai-compatible ocgogo",
+  }) as unknown as FakeElement;
+  assert.equal(ocgogo.querySelector("path")?.getAttribute("d"), opencodeD);
+
+  // URL embedded in customHint also matches domain registry before fallback rules
+  const embeddedUrl = createProviderLogoSvg("custom", {
+    customHint: "openai-compatible https://api.opencode.ai/v1",
+  }) as unknown as FakeElement;
+  assert.equal(embeddedUrl.querySelector("path")?.getAttribute("d"), opencodeD);
+
+  // Pre-registered subdomain suffix match
+  const dsSub = createProviderLogoSvg("custom", {
+    baseUrl: "https://api.deepseek.com/v1",
+    customHint: "My Proxy",
+  }) as unknown as FakeElement;
+  assert.equal(dsSub.querySelector("path")?.getAttribute("d"), deepseekD);
+
+  // Generic openai-compatible / openai_compatible on unknown domain falls back to custom hexagon
+  for (const [baseUrl, customHint] of [
+    ["https://llm.internal.example/v1", "openai-compatible"],
+    ["https://llm.internal.example/v1", "openai_compatible gateway"],
+    [undefined, "OpenAI-Compatible"],
+    [undefined, "OpenAI compatible"],
+  ] as const) {
+    const svg = createProviderLogoSvg("custom", { baseUrl, customHint }) as unknown as FakeElement;
+    assert.equal(
+      svg.querySelector("path")?.getAttribute("d"),
+      fallbackD,
+      `expected custom fallback for ${baseUrl ?? ""} ${customHint}`,
+    );
+  }
+});
+
 test("uses light-dark ink for monochrome marks and keeps brand colors on colored marks", (t) => {
   const env = installFakeDom();
   t.after(() => env.teardown());
