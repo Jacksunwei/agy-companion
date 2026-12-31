@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Custom OpenAI-Compatible Endpoints & DeepSeek preset** — Add any `/chat/completions` provider, relay/gateway, or keyless local loopback server (`http://127.0.0.1` / `http://localhost`, remote endpoints require `https://`) in **Settings → Custom Endpoints**, or pick the built-in **DeepSeek** preset with multi-turn `reasoning_content` support for DeepSeek Reasoner tool calls. Base URLs preserve custom versioned paths (`/v1`, `/api/v3`, `/api/paas/v4`, `/v1beta/openai`), discover and search models via `GET /models`, fall back smoothly to manual model IDs when `/models` is unavailable, store optional API keys in isolated `0600` files, hot-reload live without restarting the proxy, and attribute Monitor and Usage & Costs per endpoint ([#415](https://github.com/Jacksunwei/agy-companion/issues/415), [#362](https://github.com/Jacksunwei/agy-companion/issues/362)).
+
 ## [1.2.2] - 2026-12-28
 
 ### Fixed

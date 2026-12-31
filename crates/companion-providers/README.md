@@ -9,7 +9,7 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/lib.rs` | `ProviderAdapter` trait, `ForwardRequest`/`ForwardResponse` (+ `ExtraUsageSlot`), Gemini helpers, re-exports |
 | `src/dev_debug/` | (`dev-debug` only) `ACTIVE_DEBUG_RECORDER`, `UpstreamDebugRecorder`, zero-delay `tee_upstream_stream`, tests |
 | `src/translate_common.rs` | Shared `CallIdCorrelator`, `normalize_gemini_schema`, `format_gemini_sse_frame`, and error-slug helpers |
-| `src/chat_completions/` | Reusable `ChatCompletionAdapter<D>` + `ChatCompletionDialect`, SSE/unary, `RoutingEffort`, `reasoning_details` |
+| `src/chat_completions/` | Reusable `ChatCompletionAdapter<D>` + `ChatCompletionDialect` (`ChatCompletionCapabilities`, SSE/unary) |
 | `src/responses/` | Reusable `ResponsesAdapter<D>` + `ResponsesDialect`, SSE/unary, `RoutingEffort`, `disable_reasoning`, `S2` |
 | `src/anthropic_messages/` | Reusable `AnthropicMessagesAdapter<D>`; `RoutingEffort`, `ThinkingIntent`, `clamp_anthropic_tool_choice` |
 | `src/tool_args/` | `ToolSchemas`: schema-guided repair of stringified nested tool-call arguments (`parameters` / `input_schema`) |
@@ -48,5 +48,9 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/opencode_go/translate.rs` | Thinking-config → effort mapping and OpenCode Go upstream error sanitizing (incl. Anthropic slugs) |
 | `src/opencode_go/tests.rs` | Unit tests for OpenCode Go credential caching, catalog refresh, chat/Responses forwarding, and usage |
 | `src/opencode_go/messages_tests.rs` | Unit tests for Messages dialect/provider routing, auth, `ExtraUsageSlot`, and error slugs |
+| `src/custom_openai/mod.rs` | `CustomOpenAiProvider` & `CustomOpenAiDialect` (`ChatCompletionAdapter`, `custom--`, optional key) |
+| `src/custom_openai/url.rs` | `normalize_custom_openai_base_url` (empty→`/v1`, preserves `/v3`/`/v4`/custom prefixes, S3/no-proxy) |
+| `src/custom_openai/discovery.rs` | `discover_custom_endpoint_models`, non-chat filter, `test_custom_endpoint_connection` (C1 sanitized) |
+| `src/custom_openai/tests.rs` | Unit & wiremock tests for URL norm, `/models` discovery, `404` fallback, and DeepSeek tool-call echo |
 | `src/anthropic_messages/tests.rs` | Tests: `ThinkingIntent` matrix, `clamp_anthropic_tool_choice`, caching |
 | `src/probe_client.rs` | Pooled `LoopbackProxyClient` with `.no_proxy()`, `64 KiB` body cap, and `/health` / `/api/stats` evaluation |

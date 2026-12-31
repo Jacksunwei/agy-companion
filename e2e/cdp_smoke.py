@@ -1225,6 +1225,20 @@ class MockSidecarHostServer:
                     self._send(200, "application/json", json.dumps(usage).encode("utf-8"))
                     return
 
+                if path == "/_api/discover_custom_models":
+                    base_url = (
+                        req_json.get("base_url", "")
+                        if isinstance(req_json, dict) and isinstance(req_json.get("base_url"), str)
+                        else ""
+                    )
+                    payload = {
+                        "supported": True,
+                        "normalized_base_url": base_url,
+                        "models": [],
+                    }
+                    self._send(200, "application/json", json.dumps(payload).encode("utf-8"))
+                    return
+
                 self._send(404, "application/json", b'{"ok":false,"error":"unknown endpoint"}')
 
         skipped: list[_ThreadingHttpServer] = []
