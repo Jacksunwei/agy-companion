@@ -41,10 +41,11 @@ pub(crate) enum ModelIconFamily {
     StepFun,
     LongCat,
     Reflection,
+    Custom,
 }
 
 impl ModelIconFamily {
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::Gemini,
         Self::OpenAi,
         Self::DeepSeek,
@@ -66,6 +67,7 @@ impl ModelIconFamily {
         Self::StepFun,
         Self::LongCat,
         Self::Reflection,
+        Self::Custom,
     ];
 
     const fn index(self) -> usize {
@@ -91,6 +93,7 @@ impl ModelIconFamily {
             Self::StepFun => 18,
             Self::LongCat => 19,
             Self::Reflection => 20,
+            Self::Custom => 21,
         }
     }
 }
@@ -106,7 +109,8 @@ pub(crate) const fn dual_theme_inks(
         | ModelIconFamily::OpenRouter
         | ModelIconFamily::OpenCode
         | ModelIconFamily::Xai
-        | ModelIconFamily::LongCat => Some(("#18181B", "#F4F4F5")),
+        | ModelIconFamily::LongCat
+        | ModelIconFamily::Custom => Some(("#18181B", "#F4F4F5")),
         ModelIconFamily::Gemma => Some(("#1D5BD6", "#5B9BFF")),
         ModelIconFamily::Xiaomi => Some(("#EA580C", "#FF6900")),
         ModelIconFamily::Qwen => Some(("#082DFF", "#7C78FF")),
@@ -187,6 +191,9 @@ const fn family_svg_template(family: ModelIconFamily) -> &'static str {
         }
         ModelIconFamily::Reflection => {
             "<svg fill='__INK__' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M24 12a5.718 5.718 0 1 1-11.437 0A5.718 5.718 0 0 1 24 12M5.718 6.282a5.718 5.718 0 1 0 0 11.436 5.718 5.718 0 0 0 0-11.436M10.31 12a4.591 4.591 0 1 1-9.182 0 4.591 4.591 0 0 1 9.182 0'/></svg>"
+        }
+        ModelIconFamily::Custom => {
+            "<svg fill='__INK__' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M12 2L3.5 6.9v10.2L12 22l8.5-4.9V6.9L12 2zm0 2.3l6.5 3.75v7.9L12 19.7l-6.5-3.75v-7.9L12 4.3z'/><circle cx='12' cy='12' r='3'/></svg>"
         }
     }
 }
@@ -468,6 +475,93 @@ pub(crate) fn opencode_go_icon_family_with_lookup(
     }
 }
 
+fn is_custom_family_token(base: &str, slug: &str) -> bool {
+    base == slug
+        || base.strip_prefix(slug).is_some_and(|rest| {
+            rest.starts_with('-') || rest.starts_with('_') || rest.starts_with('.')
+        })
+}
+
+fn custom_vendor_family_for_segment(seg: &str) -> Option<ModelIconFamily> {
+    if is_custom_family_token(seg, "deepseek") {
+        Some(ModelIconFamily::DeepSeek)
+    } else if is_custom_family_token(seg, "gpt")
+        || is_custom_family_token(seg, "o1")
+        || is_custom_family_token(seg, "o3")
+        || is_custom_family_token(seg, "o4")
+        || is_custom_family_token(seg, "codex")
+    {
+        Some(ModelIconFamily::OpenAi)
+    } else if is_custom_family_token(seg, "claude") {
+        Some(ModelIconFamily::Claude)
+    } else if seg.starts_with("qwen") {
+        Some(ModelIconFamily::Qwen)
+    } else if seg.starts_with("llama") || is_custom_family_token(seg, "meta") {
+        Some(ModelIconFamily::Meta)
+    } else if is_custom_family_token(seg, "mistral") || seg == "mistralai" {
+        Some(ModelIconFamily::Mistral)
+    } else if seg.starts_with("kimi")
+        || is_custom_family_token(seg, "moonshot")
+        || seg == "moonshotai"
+    {
+        Some(ModelIconFamily::Kimi)
+    } else if is_custom_family_token(seg, "glm")
+        || is_custom_family_token(seg, "zai")
+        || seg == "z-ai"
+    {
+        Some(ModelIconFamily::Zai)
+    } else if is_custom_family_token(seg, "minimax") {
+        Some(ModelIconFamily::MiniMax)
+    } else if is_custom_family_token(seg, "grok") || seg == "x-ai" || seg == "xai" {
+        Some(ModelIconFamily::Xai)
+    } else if seg.starts_with("gemma") {
+        Some(ModelIconFamily::Gemma)
+    } else if is_custom_family_token(seg, "gemini") {
+        Some(ModelIconFamily::Gemini)
+    } else {
+        shared_vendor_icon_family(seg).or_else(|| publisher_icon_family(seg))
+    }
+}
+
+/// Maps a Custom OpenAI-compatible upstream model ID (or canonical `custom--<eid>--<escaped>`
+/// slug) to its vendor [`ModelIconFamily`], falling back to the neutral
+/// [`ModelIconFamily::Custom`] (never [`ModelIconFamily::OpenCode`]).
+pub(crate) fn custom_openai_icon_family(model_id: &str) -> ModelIconFamily {
+    let mut normalized = model_id.trim();
+    loop {
+        if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "companion/") {
+            normalized = rest;
+        } else if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "models/") {
+            normalized = rest;
+        } else {
+            break;
+        }
+    }
+    let upstream = if let Ok(routed) = companion_core::parse_routing_slug(normalized)
+        && routed.target.provider == companion_core::ProviderId::CustomOpenAi
+    {
+        routed.target.upstream_model.to_ascii_lowercase()
+    } else {
+        normalized.to_ascii_lowercase()
+    };
+
+    let (org_opt, leaf_full) = match upstream.rsplit_once('/') {
+        Some((org, leaf)) => (Some(org), leaf),
+        None => (None, upstream.as_str()),
+    };
+    let leaf = leaf_full.split(':').next().unwrap_or("");
+    if let Some(family) = custom_vendor_family_for_segment(leaf) {
+        return family;
+    }
+    if let Some(org) = org_opt {
+        let org_leaf = org.rsplit('/').next().unwrap_or(org);
+        if let Some(family) = custom_vendor_family_for_segment(org_leaf) {
+            return family;
+        }
+    }
+    ModelIconFamily::Custom
+}
+
 /// Maps a canonical OpenRouter model ID (`<provider>/<model>`) to its [`ModelIconFamily`].
 pub(crate) fn openrouter_icon_family(canonical_id: &str) -> ModelIconFamily {
     match openrouter_family_hint(canonical_id) {
@@ -516,7 +610,7 @@ fn build_family_icon_details(family: ModelIconFamily) -> Value {
 
 /// Returns cached `{"uri": "..."}` or `{"uri": "...", "darkUri": "..."}` JSON `Value` for `family`.
 pub(crate) fn model_icon_details_json(family: ModelIconFamily) -> Value {
-    static ICON_CACHE: OnceLock<[Value; 21]> = OnceLock::new();
+    static ICON_CACHE: OnceLock<[Value; 22]> = OnceLock::new();
     let cache = ICON_CACHE.get_or_init(|| ModelIconFamily::ALL.map(build_family_icon_details));
     cache[family.index()].clone()
 }

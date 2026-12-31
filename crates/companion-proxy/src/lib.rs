@@ -3,6 +3,8 @@
 mod activity;
 pub mod bridge;
 pub mod cloudcode;
+#[cfg(test)]
+mod custom_endpoints_tests;
 #[cfg(feature = "dev-debug")]
 pub mod dev_debug;
 mod hot_reload;
@@ -29,19 +31,19 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use companion_core::{
-    ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
-    DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OLLAMA_LOCAL_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL,
-    DEFAULT_TIMEOUT_SECS, FileAuthStore, FsError, LocalOllamaModelInfo, MemoryAuthStore,
-    OllamaCredentials, OpenRouterCredentials, OpenRouterModelPriceRecord, UpstreamModelCatalog,
-    UsageSink, WakeDetector, default_enabled_gemini_models, find_curated_openrouter_model,
-    is_placeholder_api_key,
+    ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, CustomEndpointConfig,
+    DEFAULT_CLOUDCODE_UPSTREAM_URL, DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL,
+    DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_LOCAL_BASE_URL,
+    DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, FileAuthStore,
+    FsError, LocalOllamaModelInfo, MemoryAuthStore, OllamaCredentials, OpenRouterCredentials,
+    OpenRouterModelPriceRecord, UpstreamModelCatalog, UsageSink, WakeDetector,
+    default_enabled_gemini_models, find_curated_openrouter_model, is_placeholder_api_key,
 };
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexProvider, CodexQuotaPublisher,
-    GeminiProvider, LocalOllamaCatalogCache, OllamaProvider, OpenCodeGoProvider,
-    OpenCodeGoUsageCache, OpenRouterCatalogPriceObserver, OpenRouterProvider, ProviderAdapter,
-    ProviderError, UsageCostObserver,
+    CustomOpenAiProvider, GeminiProvider, LocalOllamaCatalogCache, OllamaProvider,
+    OpenCodeGoProvider, OpenCodeGoUsageCache, OpenRouterCatalogPriceObserver, OpenRouterProvider,
+    ProviderAdapter, ProviderError, UsageCostObserver,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -59,8 +61,9 @@ pub use cloudcode::{
     CloudCodeClient, CloudCodeError, MAX_CLOUDCODE_CATALOG_BYTES, is_cloudcode_path,
     merge_available_models, merge_available_models_all_providers,
     merge_available_models_multi_provider, merge_available_models_with_codex_compaction,
-    merge_available_models_with_ollama_local, merge_available_models_with_openrouter,
-    merge_available_models_with_openrouter_and_metadata, validate_cloudcode_path,
+    merge_available_models_with_custom_endpoints, merge_available_models_with_ollama_local,
+    merge_available_models_with_openrouter, merge_available_models_with_openrouter_and_metadata,
+    validate_cloudcode_path,
 };
 
 /// SQLite-free in-memory cache of `/api/v1/models` metadata used to hydrate dynamic OpenRouter
@@ -148,6 +151,8 @@ pub(crate) struct ActiveProvider {
     pub(crate) opencode_go_base_url: String,
     pub(crate) opencode_go_timeout_secs: u64,
     pub(crate) opencode_go_enabled_models: Vec<String>,
+    pub custom_providers: HashMap<String, Arc<CustomOpenAiProvider>>,
+    pub custom_endpoints_meta: Vec<CustomEndpointConfig>,
 }
 
 enum ProviderSource {
@@ -408,6 +413,8 @@ impl ProxyState {
                     opencode_go_base_url: String::new(),
                     opencode_go_timeout_secs: DEFAULT_TIMEOUT_SECS,
                     opencode_go_enabled_models: Vec::new(),
+                    custom_providers: HashMap::new(),
+                    custom_endpoints_meta: Vec::new(),
                 })),
                 auth_store: Arc::new(MemoryAuthStore::new()),
                 stats: Arc::new(ProxyStats::new()),
@@ -494,6 +501,7 @@ impl ProxyState {
         let initial_codex_creds = auth_store.load_codex()?;
         let initial_ollama_creds = auth_store.load_ollama()?;
         let initial_openrouter_creds = auth_store.load_openrouter()?;
+        let initial_custom_endpoints_creds = auth_store.load_custom_endpoints_credentials()?;
         let local_ollama_catalog = options.local_ollama_catalog.unwrap_or_else(|| {
             Arc::new(LocalOllamaCatalogCache::new(
                 config.providers.ollama_local.base_url.clone(),
@@ -507,6 +515,7 @@ impl ProxyState {
             initial_ollama_creds.as_ref(),
             true,
             initial_openrouter_creds.as_ref(),
+            true,
             true,
             options.env_fallback,
             options.codex_quota_publisher.as_ref(),
@@ -542,6 +551,7 @@ impl ProxyState {
                 initial_codex_creds,
                 initial_ollama_creds,
                 initial_openrouter_creds,
+                initial_custom_endpoints_creds,
                 active,
                 options.env_fallback,
                 options.codex_quota_publisher,
@@ -926,6 +936,7 @@ pub(crate) fn build_active_provider(
     ollama_auth_changed: bool,
     openrouter_creds: Option<&OpenRouterCredentials>,
     openrouter_auth_changed: bool,
+    custom_endpoints_auth_changed: bool,
     env_fallback: bool,
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
     openrouter_cost_observer: Option<&Arc<dyn UsageCostObserver>>,
@@ -1075,6 +1086,43 @@ pub(crate) fn build_active_provider(
             Arc::clone(wake_detector),
         )?)),
     };
+    let custom_endpoints_meta = config.providers.custom_endpoints.clone();
+    let custom_auth_store: Arc<dyn AuthStore> = match auth_store {
+        Some(store) => Arc::clone(store),
+        None => Arc::new(MemoryAuthStore::new()),
+    };
+    let mut custom_providers = HashMap::new();
+    for endpoint in &custom_endpoints_meta {
+        if !endpoint.enabled {
+            continue;
+        }
+        let reusable = previous_active.and_then(|prev| {
+            if custom_endpoints_auth_changed {
+                return None;
+            }
+            let prev_ep = prev
+                .custom_endpoints_meta
+                .iter()
+                .find(|p| p.id == endpoint.id)?;
+            if prev_ep == endpoint {
+                prev.custom_providers.get(&endpoint.id).map(Arc::clone)
+            } else {
+                None
+            }
+        });
+        let provider = match reusable {
+            Some(existing) => existing,
+            None => Arc::new(
+                CustomOpenAiProvider::from_config_and_auth_store_with_timeout(
+                    endpoint,
+                    Arc::clone(&custom_auth_store),
+                    Duration::from_secs(endpoint.timeout_secs),
+                    Arc::clone(wake_detector),
+                )?,
+            ),
+        };
+        custom_providers.insert(endpoint.id.clone(), provider);
+    }
     let cloudcode = match previous_active {
         Some(prev)
             if prev.cloudcode_upstream == config.cloudcode.upstream
@@ -1128,6 +1176,8 @@ pub(crate) fn build_active_provider(
         opencode_go_base_url: opencode_go_cfg.base_url.clone(),
         opencode_go_timeout_secs: opencode_go_cfg.timeout_secs,
         opencode_go_enabled_models: opencode_go_cfg.enabled_models.clone(),
+        custom_providers,
+        custom_endpoints_meta,
     })
 }
 

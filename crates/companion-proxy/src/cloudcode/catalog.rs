@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use companion_core::{
-    CanonicalModelRef, DEFAULT_CODEX_COMPACTION_WINDOW, DEFAULT_GEMINI_CONTEXT_WINDOW,
-    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, FALLBACK_CODEX_CONTEXT_WINDOW,
+    CanonicalModelRef, CustomEndpointConfig, DEFAULT_CODEX_COMPACTION_WINDOW,
+    DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, FALLBACK_CODEX_CONTEXT_WINDOW,
     FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
     FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, LocalOllamaModelInfo, OllamaThinkingSupport,
     OpenRouterModelPriceRecord, ProviderId, RoutingEffort, compute_compaction_window,
@@ -14,6 +14,9 @@ use companion_core::{
 };
 use serde_json::{Map, Value, json};
 
+use super::custom_openai_meta::{
+    build_injected_custom_openai_details, custom_openai_base_id, custom_openai_picker_display_name,
+};
 use super::icons::{
     ModelIconFamily, model_icon_details_json, ollama_icon_family, opencode_go_icon_family,
     sanitize_upstream_icon_details,
@@ -21,15 +24,17 @@ use super::icons::{
 use super::ollama_local_meta::{build_injected_ollama_local_details, ollama_local_base_id};
 use super::openrouter_meta::build_injected_openrouter_variant_details;
 use super::slots::{
-    ThinkingVariant, assign_deterministic_placeholder_enums,
-    assign_gemini_helium_placeholder_enums, assign_ollama_local_placeholder_enums,
-    assign_ollama_off_placeholder_enums, assign_opencode_go_placeholder_enums,
-    assign_openrouter_placeholder_enums, available_placeholder_slots, collect_used_model_enums,
+    ThinkingVariant, assign_custom_openai_placeholder_enums,
+    assign_deterministic_placeholder_enums, assign_gemini_helium_placeholder_enums,
+    assign_ollama_local_placeholder_enums, assign_ollama_off_placeholder_enums,
+    assign_opencode_go_placeholder_enums, assign_openrouter_placeholder_enums,
+    available_placeholder_slots, collect_used_model_enums, custom_openai_variants_for_model,
     ollama_default_thinking_suffix, ollama_local_default_thinking_suffix,
     ollama_local_variants_for_model, ollama_variants_for_model, opencode_go_variants_for_model,
     openrouter_default_thinking_suffix, openrouter_variants_for_model,
-    select_all_provider_models_for_available_slots, select_ollama_local_models,
-    select_opencode_go_models, select_openrouter_models, variants_for_model,
+    select_all_provider_models_for_available_slots, select_custom_openai_models,
+    select_ollama_local_models, select_opencode_go_models, select_openrouter_models,
+    variants_for_model,
 };
 
 const GEMINI_BACKEND_LABEL: &str = "AI Studio";
@@ -1109,6 +1114,45 @@ pub fn merge_available_models_with_codex_compaction(
     ollama_local_num_ctx: Option<u64>,
     codex_compaction_window: Option<u64>,
 ) -> Result<Vec<u8>, serde_json::Error> {
+    merge_available_models_with_custom_endpoints(
+        upstream_body,
+        gemini_models,
+        gemini_default_model,
+        codex_models,
+        codex_default_model,
+        ollama_models,
+        ollama_default_model,
+        openrouter_models,
+        openrouter_metadata,
+        opencode_go_models,
+        ollama_local_models,
+        ollama_local_metadata,
+        ollama_local_num_ctx,
+        codex_compaction_window,
+        &[],
+    )
+}
+
+/// Merge every companion provider — including Custom OpenAI-compatible endpoints in disjoint
+/// `M1200..=M1299` — into an upstream `FetchAvailableModelsResponse`.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_available_models_with_custom_endpoints(
+    upstream_body: &[u8],
+    gemini_models: &[String],
+    gemini_default_model: &str,
+    codex_models: &[String],
+    codex_default_model: &str,
+    ollama_models: &[String],
+    ollama_default_model: &str,
+    openrouter_models: &[String],
+    openrouter_metadata: &HashMap<String, OpenRouterModelPriceRecord>,
+    opencode_go_models: &[String],
+    ollama_local_models: &[String],
+    ollama_local_metadata: &HashMap<String, LocalOllamaModelInfo>,
+    ollama_local_num_ctx: Option<u64>,
+    codex_compaction_window: Option<u64>,
+    custom_endpoints: &[CustomEndpointConfig],
+) -> Result<Vec<u8>, serde_json::Error> {
     let mut root: Value = serde_json::from_slice(upstream_body)?;
     let Some(root_obj) = root.as_object_mut() else {
         return serde_json::to_vec(&root);
@@ -1146,6 +1190,7 @@ pub fn merge_available_models_with_codex_compaction(
     let selected_openrouter = select_openrouter_models(openrouter_models);
     let selected_opencode_go = select_opencode_go_models(opencode_go_models);
     let selected_ollama_local = select_ollama_local_models(ollama_local_models);
+    let selected_custom = select_custom_openai_models(custom_endpoints);
 
     if selected_gemini.is_empty()
         && selected_codex.is_empty()
@@ -1153,6 +1198,7 @@ pub fn merge_available_models_with_codex_compaction(
         && selected_openrouter.is_empty()
         && selected_opencode_go.is_empty()
         && selected_ollama_local.is_empty()
+        && selected_custom.is_empty()
     {
         return serde_json::to_vec(&root);
     }
@@ -1194,6 +1240,11 @@ pub fn merge_available_models_with_codex_compaction(
             ollama_local_metadata,
             &used_enums,
         )
+    };
+    let custom_slot_map = if selected_custom.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        assign_custom_openai_placeholder_enums(&selected_custom, &used_enums)
     };
 
     let mut injected_model_ids: Vec<String> = Vec::new();
@@ -1505,6 +1556,73 @@ pub fn merge_available_models_with_codex_compaction(
                 json!(ollama_local_picker_display_name(model_id)),
             );
             if let Some(default_suffix) = ollama_local_default_thinking_suffix(meta)
+                && level_entries.iter().any(|e| {
+                    e.get("thinkingSuffix").and_then(Value::as_str) == Some(default_suffix)
+                })
+            {
+                group_obj.insert("defaultThinkingSuffix".to_string(), json!(default_suffix));
+            }
+            group_obj.insert(
+                "supportedThinkingLevels".to_string(),
+                Value::Array(level_entries),
+            );
+            injected_groups.push((base_id, Value::Object(group_obj)));
+        }
+    }
+
+    for item in &selected_custom {
+        let base_id = custom_openai_base_id(&item.endpoint.id, &item.model_id);
+        let variants = custom_openai_variants_for_model(item.endpoint, &item.model_id);
+        if variants.is_empty() {
+            let Some(enum_name) = custom_slot_map.get(&item.slot_key) else {
+                continue;
+            };
+            let details = build_injected_custom_openai_details(
+                item.endpoint,
+                &item.model_id,
+                enum_name,
+                None,
+            );
+            injected_model_ids.push(base_id.clone());
+            injected_details.push((base_id, details));
+            continue;
+        }
+
+        let mut level_entries = Vec::with_capacity(variants.len());
+        for variant in &variants {
+            let slot_key = format!("{}-{}", item.slot_key, variant.suffix);
+            let Some(enum_name) = custom_slot_map.get(&slot_key) else {
+                break;
+            };
+            let variant_id = format!("{base_id}-{}", variant.suffix);
+            let details = build_injected_custom_openai_details(
+                item.endpoint,
+                &item.model_id,
+                enum_name,
+                Some(variant),
+            );
+            injected_model_ids.push(variant_id.clone());
+            injected_details.push((variant_id, details));
+            level_entries.push(json!({
+                "thinkingSuffix": variant.suffix,
+                "thinkingDisplayName": variant.grouped_display_name
+            }));
+        }
+        if !level_entries.is_empty() {
+            let mut group_obj = Map::new();
+            group_obj.insert(
+                "displayName".to_string(),
+                json!(custom_openai_picker_display_name(
+                    item.endpoint,
+                    &item.model_id
+                )),
+            );
+            if let Some(default_suffix) = item
+                .endpoint
+                .model_metadata
+                .get(&item.model_id)
+                .and_then(|meta| meta.default_effort)
+                .map(companion_core::RoutingEffort::as_str)
                 && level_entries.iter().any(|e| {
                     e.get("thinkingSuffix").and_then(Value::as_str) == Some(default_suffix)
                 })

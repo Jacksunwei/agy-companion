@@ -244,14 +244,48 @@ pub(super) async fn proxy_gemini_handler(
             )
         }
         ProviderId::CustomOpenAi => {
-            let msg = "Custom OpenAI-compatible endpoints are not yet enabled in proxy dispatch";
-            #[cfg(feature = "dev-debug")]
-            if let Some(mut session) = debug_session {
-                session.set_provider(routed.target.db_provider_key());
-                session.set_model(Some(routed.target.upstream_model.clone()));
-                session.emit_early_json_error(StatusCode::NOT_IMPLEMENTED, msg, msg);
+            let Some(endpoint_id) = routed.target.endpoint_id.as_deref() else {
+                let msg = "custom model routing slug is missing endpoint id";
+                #[cfg(feature = "dev-debug")]
+                if let Some(mut session) = debug_session {
+                    session.set_provider(routed.target.db_provider_key());
+                    session.set_model(Some(routed.target.upstream_model.clone()));
+                    session.emit_early_json_error(StatusCode::BAD_REQUEST, msg, msg);
+                }
+                return json_error_response(StatusCode::BAD_REQUEST, msg);
+            };
+            if let Some(custom_provider) = active.custom_providers.get(endpoint_id) {
+                (
+                    Arc::clone(custom_provider) as Arc<dyn companion_providers::ProviderAdapter>,
+                    UsageOrigin::CustomOpenAiProxy(Arc::from(endpoint_id)),
+                    None,
+                    path_and_query.to_string(),
+                )
+            } else if active
+                .custom_endpoints_meta
+                .iter()
+                .any(|ep| ep.id == endpoint_id && !ep.enabled)
+            {
+                let msg = format!(
+                    "Custom endpoint '{endpoint_id}' is disabled — enable it in Antigravity Companion settings"
+                );
+                #[cfg(feature = "dev-debug")]
+                if let Some(mut session) = debug_session {
+                    session.set_provider(routed.target.db_provider_key());
+                    session.set_model(Some(routed.target.upstream_model.clone()));
+                    session.emit_early_json_error(StatusCode::SERVICE_UNAVAILABLE, &msg, &msg);
+                }
+                return json_error_response(StatusCode::SERVICE_UNAVAILABLE, &msg);
+            } else {
+                let msg = format!("Unknown custom endpoint '{endpoint_id}'");
+                #[cfg(feature = "dev-debug")]
+                if let Some(mut session) = debug_session {
+                    session.set_provider(routed.target.db_provider_key());
+                    session.set_model(Some(routed.target.upstream_model.clone()));
+                    session.emit_early_json_error(StatusCode::BAD_REQUEST, &msg, &msg);
+                }
+                return json_error_response(StatusCode::BAD_REQUEST, &msg);
             }
-            return json_error_response(StatusCode::NOT_IMPLEMENTED, msg);
         }
     };
     let telemetry_provider = match routed.target.provider {
@@ -261,7 +295,7 @@ pub(super) async fn proxy_gemini_handler(
         ProviderId::OllamaLocal => TelemetryProvider::OllamaLocal,
         ProviderId::OpenRouter => TelemetryProvider::OpenRouter,
         ProviderId::OpenCodeGo => TelemetryProvider::OpenCodeGo,
-        ProviderId::CustomOpenAi => TelemetryProvider::Gemini,
+        ProviderId::CustomOpenAi => TelemetryProvider::CustomOpenAi,
     };
 
     let concrete_upstream = companion_core::resolve_upstream_model(
@@ -355,7 +389,7 @@ pub(super) async fn proxy_gemini_handler(
                     let elapsed_ms =
                         u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                     tracing::warn!(
-                        provider = origin.provider(),
+                        provider = origin.provider().as_ref(),
                         model = %routed.target.upstream_model,
                         error_kind = "oauth",
                         elapsed_ms,

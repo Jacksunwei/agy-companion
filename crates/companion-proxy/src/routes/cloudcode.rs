@@ -11,7 +11,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 
 use crate::cloudcode::{
     CloudCodeError, is_cloudcode_path, is_uncompressed_content_encoding,
-    merge_available_models_with_codex_compaction, validate_cloudcode_path,
+    merge_available_models_with_custom_endpoints, validate_cloudcode_path,
 };
 use crate::{ProxyState, TelemetryProvider};
 
@@ -85,17 +85,18 @@ fn unix_timestamp_ms() -> u64 {
 
 /// Companion models to inject into Antigravity's picker, per provider (empty when a provider
 /// is not ready).
-struct PickerInputs {
+struct PickerInputs<'a> {
     gemini: Vec<String>,
     codex: Vec<String>,
     ollama: Vec<String>,
     ollama_local: Vec<String>,
     openrouter: Vec<String>,
     opencode_go: Vec<String>,
+    custom_endpoints: &'a [companion_core::CustomEndpointConfig],
 }
 
-impl PickerInputs {
-    async fn from_active(active: &crate::ActiveProvider) -> Self {
+impl<'a> PickerInputs<'a> {
+    async fn from_active(active: &'a crate::ActiveProvider) -> Self {
         let gemini_ready = active.has_configured_api_key && !active.enabled_models.is_empty();
         let codex_ready = active.codex_authenticated && !active.codex_enabled_models.is_empty();
         let ollama_ready = active.ollama_authenticated && !active.ollama_enabled_models.is_empty();
@@ -129,6 +130,7 @@ impl PickerInputs {
             ollama_local: pick(ollama_local_ready, &active.ollama_local_enabled_models),
             openrouter: pick(openrouter_ready, &active.openrouter_enabled_models),
             opencode_go,
+            custom_endpoints: &active.custom_endpoints_meta,
         }
     }
 
@@ -139,6 +141,10 @@ impl PickerInputs {
             && self.ollama_local.is_empty()
             && self.openrouter.is_empty()
             && self.opencode_go.is_empty()
+            && !self
+                .custom_endpoints
+                .iter()
+                .any(|ep| ep.enabled && !ep.enabled_models.is_empty())
     }
 
     fn merge_into(
@@ -154,7 +160,7 @@ impl PickerInputs {
             companion_core::LocalOllamaModelInfo,
         >,
     ) -> Result<Vec<u8>, serde_json::Error> {
-        merge_available_models_with_codex_compaction(
+        merge_available_models_with_custom_endpoints(
             upstream_body,
             &self.gemini,
             &active.default_model,
@@ -169,6 +175,7 @@ impl PickerInputs {
             ollama_local_metadata,
             active.ollama_local_num_ctx,
             active.codex_compaction_window,
+            self.custom_endpoints,
         )
     }
 }

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use companion_core::{RoutingEffort, SecretString};
+use companion_core::{
+    CustomMaxTokensField, CustomReasoningRequestFormat, RoutingEffort, SecretString,
+};
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 
@@ -50,6 +52,15 @@ pub enum MaxTokensField {
     MaxCompletionTokens,
 }
 
+impl From<CustomMaxTokensField> for MaxTokensField {
+    fn from(value: CustomMaxTokensField) -> Self {
+        match value {
+            CustomMaxTokensField::MaxTokens => Self::MaxTokens,
+            CustomMaxTokensField::MaxCompletionTokens => Self::MaxCompletionTokens,
+        }
+    }
+}
+
 /// Controls how Gemini `thinkingConfig` and slug effort overrides are encoded in
 /// outbound `/v1/chat/completions` JSON bodies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +71,16 @@ pub enum ReasoningRequestFormat {
     OpenAiEffort,
     /// OpenRouter unified: `"reasoning": { "effort": ... }` or `"reasoning": { "max_tokens": ... }`.
     OpenRouterObject,
+}
+
+impl From<CustomReasoningRequestFormat> for ReasoningRequestFormat {
+    fn from(value: CustomReasoningRequestFormat) -> Self {
+        match value {
+            CustomReasoningRequestFormat::None => Self::None,
+            CustomReasoningRequestFormat::OpenAiEffort => Self::OpenAiEffort,
+            CustomReasoningRequestFormat::OpenRouterObject => Self::OpenRouterObject,
+        }
+    }
 }
 
 /// Provider-specific dialect parameterizing [`super::ChatCompletionAdapter`].

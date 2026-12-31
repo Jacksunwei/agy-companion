@@ -7,6 +7,7 @@ use thiserror::Error;
 
 mod catalog;
 mod client;
+mod custom_openai_meta;
 pub(crate) mod icons;
 mod metadata;
 mod ollama_local_meta;
@@ -20,9 +21,10 @@ mod tests;
 pub use catalog::{
     merge_available_models, merge_available_models_all_providers,
     merge_available_models_multi_provider, merge_available_models_with_codex_compaction,
-    merge_available_models_with_ollama_local, merge_available_models_with_opencode_go,
-    merge_available_models_with_opencode_go_and_metadata, merge_available_models_with_openrouter,
-    merge_available_models_with_openrouter_and_metadata, pretty_model_name,
+    merge_available_models_with_custom_endpoints, merge_available_models_with_ollama_local,
+    merge_available_models_with_opencode_go, merge_available_models_with_opencode_go_and_metadata,
+    merge_available_models_with_openrouter, merge_available_models_with_openrouter_and_metadata,
+    pretty_model_name,
 };
 pub use client::CloudCodeClient;
 pub(crate) use routing::is_uncompressed_content_encoding;
