@@ -467,10 +467,10 @@ class TestUiSmoke(E2ETestCase):
                             self.assertNotIn(token, metrics["bodyText"], f"legacy copy {token!r} ({ctx})")
 
                         if tab_label == "Settings":
-                            self.assertIn("OpenAI Codex", metrics["bodyText"], f"OpenAI Codex card missing ({ctx})")
-                            self.assertIn("Sign in with ChatGPT", metrics["bodyText"], f"Codex sign-in CTA missing ({ctx})")
-                            self.assertIn("Custom Endpoints", metrics["bodyText"], f"Custom Endpoints card missing ({ctx})")
-                            self.assertIn("Add OpenAI-Compatible Endpoint", metrics["bodyText"], f"Custom Endpoints CTA missing ({ctx})")
+                            body_lower = metrics["bodyText"].lower()
+                            self.assertIn("openai codex", body_lower, f"OpenAI Codex row missing ({ctx})")
+                            self.assertIn("custom endpoints", body_lower, f"Custom Endpoints section missing ({ctx})")
+                            self.assertIn("add openai-compatible endpoint", body_lower, f"Custom Endpoints CTA missing ({ctx})")
 
                         # Primary text WCAG AA >= 4.5:1 in both Dark and Light.
                         brand_ratio = wcag_contrast_ratio(
@@ -487,6 +487,7 @@ class TestUiSmoke(E2ETestCase):
                         if theme == "light" and tab_label == "Settings" and not checked_light_brand:
                             session.eval_app(
                                 """(() => {
+                                  document.querySelector('[data-settings-row="gemini"]')?.click();
                                   const geminiCard = document.querySelector('[data-provider="gemini"]');
                                   const replaceBtn = [...geminiCard.querySelectorAll('button')].find(
                                     (b) => !b.hidden && (b.textContent || '').trim() === 'Replace'
@@ -542,6 +543,7 @@ class TestUiSmoke(E2ETestCase):
                             self.assertGreaterEqual(lnk_ratio, 4.5, f"Light .lnk contrast: {lnk_ratio:.2f}")
                             self.assertGreaterEqual(btn_ratio, 4.5, f"Light .btn-primary contrast: {btn_ratio:.2f}")
                             checked_light_brand = True
+                            session.eval_app("document.querySelector('button[data-settings-back=\"true\"]')?.click();")
 
             self.assertTrue(checked_light_brand)
 
@@ -565,14 +567,14 @@ class TestUiSmoke(E2ETestCase):
                 session.set_viewport(width, height)
                 for theme in ("dark", "light"):
                     session.set_theme(theme)
+                    session.eval_app("document.querySelector('[data-settings-row=\"gemini\"]')?.click();")
                     session._flush_frames()
-                    compact = session.eval_app(
+                    gemini_compact = session.eval_app(
                         """(() => {
                           const docEl = document.documentElement;
                           const scroll = document.querySelector('.pane-scroll');
                           const wrap = document.querySelector('.content-wrap');
                           const geminiCard = document.querySelector('[data-provider="gemini"]');
-                          const codexCard = document.querySelector('[data-provider="codex"]');
                           const visibleTexts = (root) => [...root.querySelectorAll('.prov-actions button')]
                             .filter((b) => !b.hidden)
                             .map((b) => (b.textContent || '').trim());
@@ -584,20 +586,44 @@ class TestUiSmoke(E2ETestCase):
                             scrollOverflow: scroll ? scroll.scrollWidth - scroll.clientWidth : 0,
                             wrapOverflow: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
                             geminiActions: visibleTexts(geminiCard),
-                            codexActions: visibleTexts(codexCard),
                             geminiKeyHidden: Boolean(geminiCard.querySelector('.key-row')?.hidden),
                             refreshBtns,
                           };
                         })()"""
                     )
                     ctx = f"both_authed viewport={width}x{height} theme={theme}"
-                    self.assertLessEqual(compact["docOverflow"], 1, f"documentElement overflow ({ctx})")
-                    self.assertLessEqual(compact["scrollOverflow"], 1, f".pane-scroll overflow ({ctx})")
-                    self.assertLessEqual(compact["wrapOverflow"], 1, f".content-wrap overflow ({ctx})")
-                    self.assertEqual(compact["geminiActions"], ["Test", "Replace", "Clear"], ctx)
-                    self.assertEqual(compact["codexActions"], ["Test", "Sign out"], ctx)
-                    self.assertTrue(compact["geminiKeyHidden"], ctx)
-                    self.assertEqual(compact["refreshBtns"], 0, ctx)
+                    self.assertLessEqual(gemini_compact["docOverflow"], 1, f"documentElement overflow ({ctx} gemini)")
+                    self.assertLessEqual(gemini_compact["scrollOverflow"], 1, f".pane-scroll overflow ({ctx} gemini)")
+                    self.assertLessEqual(gemini_compact["wrapOverflow"], 1, f".content-wrap overflow ({ctx} gemini)")
+                    self.assertEqual(gemini_compact["geminiActions"], ["Test", "Replace", "Clear"], ctx)
+                    self.assertTrue(gemini_compact["geminiKeyHidden"], ctx)
+                    self.assertEqual(gemini_compact["refreshBtns"], 0, ctx)
+
+                    session.eval_app("document.querySelector('button[data-settings-back=\"true\"]')?.click();")
+                    session.eval_app("document.querySelector('[data-settings-row=\"codex\"]')?.click();")
+                    session._flush_frames()
+                    codex_compact = session.eval_app(
+                        """(() => {
+                          const docEl = document.documentElement;
+                          const scroll = document.querySelector('.pane-scroll');
+                          const wrap = document.querySelector('.content-wrap');
+                          const codexCard = document.querySelector('[data-provider="codex"]');
+                          const visibleTexts = (root) => [...root.querySelectorAll('.prov-actions button')]
+                            .filter((b) => !b.hidden)
+                            .map((b) => (b.textContent || '').trim());
+                          return {
+                            docOverflow: docEl.scrollWidth - docEl.clientWidth,
+                            scrollOverflow: scroll ? scroll.scrollWidth - scroll.clientWidth : 0,
+                            wrapOverflow: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
+                            codexActions: visibleTexts(codexCard),
+                          };
+                        })()"""
+                    )
+                    self.assertLessEqual(codex_compact["docOverflow"], 1, f"documentElement overflow ({ctx} codex)")
+                    self.assertLessEqual(codex_compact["scrollOverflow"], 1, f".pane-scroll overflow ({ctx} codex)")
+                    self.assertLessEqual(codex_compact["wrapOverflow"], 1, f".content-wrap overflow ({ctx} codex)")
+                    self.assertEqual(codex_compact["codexActions"], ["Test", "Sign out"], ctx)
+                    session.eval_app("document.querySelector('button[data-settings-back=\"true\"]')?.click();")
 
             # Verify Custom Endpoints card renders cleanly in configured state as well (zero overflow/errors).
             with_custom = _make_snapshot(reachable=True, rss_bytes=25_165_824)
@@ -616,8 +642,12 @@ class TestUiSmoke(E2ETestCase):
                 }
             ]
             session.set_snapshot(with_custom)
+            session.eval_app("document.querySelector('button[data-settings-back=\"true\"]')?.click();")
             session.wait_for(
                 """(() => {
+                  const row = document.querySelector('[data-settings-row="custom:deepseek"]');
+                  if (!row) return false;
+                  row.click();
                   const card = document.querySelector('[data-custom-endpoint-id="deepseek"]');
                   return Boolean(card && !card.hidden && /DeepSeek/.test(card.textContent || ''));
                 })()""",
@@ -1585,8 +1615,16 @@ class TestUiSmoke(E2ETestCase):
             session.wait_for(
                 """(() => {
                   const tab = document.getElementById('tab-settings');
+                  const row = document.querySelector('[data-settings-row="ollama"]');
+                  return Boolean(tab && tab.getAttribute('aria-selected') === 'true' && row);
+                })()""",
+                timeout=5.0,
+            )
+            session.eval_app("document.querySelector('[data-settings-row=\"ollama\"]').click();")
+            session.wait_for(
+                """(() => {
                   const tiles = document.querySelectorAll('[data-provider="ollama"] .quota-grid .codex-limit');
-                  return Boolean(tab && tab.getAttribute('aria-selected') === 'true' && tiles.length === 1);
+                  return tiles.length === 1;
                 })()""",
                 timeout=5.0,
             )
@@ -2213,12 +2251,18 @@ class TestUiSmoke(E2ETestCase):
         ) as session:
             session.eval_app("document.getElementById('tab-settings').click();")
             session.wait_for(
+                "Boolean(document.querySelector('[data-settings-row=\"openrouter\"]'))",
+                timeout=5.0,
+            )
+            session.eval_app("document.querySelector('[data-settings-row=\"openrouter\"]').click();")
+            session.wait_for(
                 """(() => {
                   const card = document.querySelector('[data-provider="openrouter"]');
                   const inp = document.getElementById('or-inline-search');
                   const tiles = card ? card.querySelectorAll('.quota-grid.cols-3 .codex-limit') : [];
                     return Boolean(
                     card &&
+                    !card.hidden &&
                     tiles.length === 3 &&
                     inp &&
                     /Search 7 coding models/.test(inp.placeholder || '')
@@ -2427,10 +2471,18 @@ class TestUiSmoke(E2ETestCase):
                 session.eval_app(
                     """(() => {
                       const scroll = document.querySelector('.pane-scroll');
+                      const detailBody = document.querySelector('.detail-body');
+                      const card = document.querySelector('[data-provider="openrouter"]');
+                      const box = document.querySelector('[data-provider="openrouter"] .or-search-box');
                       const inp = document.getElementById('or-inline-search');
-                      scroll.scrollTop = scroll.scrollHeight;
+                      if (card) card.style.marginTop = '';
+                      if (detailBody) detailBody.style.paddingBottom = '420px';
+                      const sRect = scroll.getBoundingClientRect();
+                      const bRect = box.getBoundingClientRect();
+                      scroll.scrollTop = Math.max(0, scroll.scrollTop + (bRect.top - (sRect.top + 80)));
                       inp.focus();
                       inp.click();
+                      scroll.dispatchEvent(new Event('scroll', { bubbles: false }));
                     })()"""
                 )
                 session.wait_for(
@@ -2450,15 +2502,26 @@ class TestUiSmoke(E2ETestCase):
                 self.assertLessEqual(below["docOverflow"], 1, f"docOverflow ({ctx_b})")
                 self.assertLessEqual(below["scrollOverflow"], 1, f"scrollOverflow ({ctx_b})")
 
-                # Scroll content downward so search box sits near BOTTOM of .pane-scroll
+                # Position search box near BOTTOM of .pane-scroll
                 # (spaceBelow < 240 && spaceAbove > spaceBelow) -> auto flip-above .is-above
+                # In Master -> Detail mode the OpenRouter card is standalone, so add temporary
+                # top margin on the card to push the search input near the bottom deterministically.
                 session.eval_app(
                     """(() => {
                       const scroll = document.querySelector('.pane-scroll');
-                      const box = document.querySelector('[data-provider="openrouter"] .or-search-box');
+                      const detailBody = document.querySelector('.detail-body');
+                      if (detailBody) detailBody.style.paddingBottom = '';
+                      const card = document.querySelector('[data-provider="openrouter"]');
+                      const inp = document.getElementById('or-inline-search');
                       const sRect = scroll.getBoundingClientRect();
-                      const bRect = box.getBoundingClientRect();
-                      scroll.scrollTop = Math.max(0, scroll.scrollTop + (bRect.bottom - (sRect.bottom - 60)));
+                      const iRect = inp.getBoundingClientRect();
+                      const targetBottom = sRect.bottom - 60;
+                      const delta = targetBottom - iRect.bottom;
+                      if (delta > 0 && card) {
+                        card.style.marginTop = `${Math.ceil(delta)}px`;
+                      }
+                      const iRect2 = inp.getBoundingClientRect();
+                      scroll.scrollTop = Math.max(0, scroll.scrollTop + (iRect2.bottom - targetBottom));
                       scroll.dispatchEvent(new Event('scroll', { bubbles: false }));
                     })()"""
                 )
@@ -2467,6 +2530,12 @@ class TestUiSmoke(E2ETestCase):
                     timeout=3.0,
                 )
                 above = session.eval_app(measure_tray_js)
+                session.eval_app(
+                    """(() => {
+                      const card = document.querySelector('[data-provider="openrouter"]');
+                      if (card) card.style.marginTop = '';
+                    })()"""
+                )
                 ctx_a = f"tray-above viewport={width}x{height}"
                 self.assertFalse(above["trayHidden"], ctx_a)
                 self.assertTrue(above["isAbove"], ctx_a)

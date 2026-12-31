@@ -48,6 +48,7 @@ export interface OpenRouterSettingsController {
   clearKeyInputDom: () => void;
   focusKeyInput: () => void;
   closeTray: () => void;
+  isTrayOpen: () => boolean;
   destroy: () => void;
 }
 
@@ -453,6 +454,7 @@ export function createOpenRouterSettingsCard(
     clearKeyInputDom: () => keySection.clearKeyInputDom(),
     focusKeyInput: () => keySection.focusKeyInput(),
     closeTray: () => searchTray.close(),
+    isTrayOpen: () => searchTray.isOpen(),
     destroy: () => {
       limitsView.destroy();
       searchTray.destroy();

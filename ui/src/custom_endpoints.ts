@@ -35,10 +35,16 @@ export interface CustomEndpointsSectionDeps {
   onRequestRender: () => void;
 }
 
+export type CustomEndpointsDetailFilter =
+  | { kind: "all" }
+  | { kind: "endpoint"; id: string }
+  | { kind: "form" };
+
 export interface CustomEndpointsSectionController {
   root: HTMLElement;
   actions: CustomEndpointsActions;
   update: (state: AppState, writeBusy: boolean) => void;
+  setDetailFilter: (filter: CustomEndpointsDetailFilter) => void;
   clearDraftKeyInputDom: () => void;
   hydrateEnabledEndpoints: (endpoints: ReadonlyArray<RedactedCustomEndpointConfig>) => void;
   handleEscape: () => boolean;
@@ -160,6 +166,7 @@ export function createCustomEndpointsSection(
 
   let latestState: AppState | null = null;
   let destroyed = false;
+  let detailFilter: CustomEndpointsDetailFilter = { kind: "all" };
 
   const actions = createCustomEndpointsActions({
     getState: () => latestState,
@@ -876,7 +883,50 @@ export function createCustomEndpointsSection(
 
     const listFb = state.customEndpointListFeedback;
     const children: HTMLElement[] = [];
-    if (endpoints.length === 0 && !form) {
+    if (detailFilter.kind === "form") {
+      emptyCard.hidden = true;
+      addAnotherRow.hidden = true;
+      if (!formCard.hidden) {
+        children.push(formCard);
+      }
+      if (listFb?.text) {
+        listFeedbackMultiRow.hidden = false;
+        listFeedbackMultiEl.className = `status-line ${listFb.tone}`;
+        listFeedbackMultiEl.textContent = listFb.text;
+        children.push(listFeedbackMultiRow);
+      } else {
+        listFeedbackMultiRow.hidden = true;
+        listFeedbackMultiEl.textContent = "";
+      }
+    } else if (detailFilter.kind === "endpoint") {
+      emptyCard.hidden = true;
+      addAnotherRow.hidden = true;
+      const targetId = detailFilter.id;
+      const targetEp = endpoints.find((e) => e.id === targetId) ?? null;
+      const editingTarget =
+        !formCard.hidden && form?.mode === "edit" && form.editingId === targetId;
+      if (editingTarget) {
+        children.push(formCard);
+      } else if (targetEp) {
+        let inst = endpointCards.get(targetEp.id);
+        if (!inst) {
+          inst = createEndpointCardInstance(targetEp.id);
+          endpointCards.set(targetEp.id, inst);
+        }
+        const rt = state.customEndpointResults?.[targetEp.id] ?? createDefaultRuntimeState();
+        inst.update(state, targetEp, rt, canCall, writeBusy);
+        children.push(inst.card);
+      }
+      if (listFb?.text) {
+        listFeedbackMultiRow.hidden = false;
+        listFeedbackMultiEl.className = `status-line ${listFb.tone}`;
+        listFeedbackMultiEl.textContent = listFb.text;
+        children.push(listFeedbackMultiRow);
+      } else {
+        listFeedbackMultiRow.hidden = true;
+        listFeedbackMultiEl.textContent = "";
+      }
+    } else if (endpoints.length === 0 && !form) {
       emptyCard.hidden = false;
       addEndpointBtn.disabled = !canCall || writeBusy;
       deepseekQuickBtn.disabled = !canCall || writeBusy;
@@ -947,6 +997,9 @@ export function createCustomEndpointsSection(
     root,
     actions,
     update,
+    setDetailFilter: (filter) => {
+      detailFilter = filter;
+    },
     clearDraftKeyInputDom: () => {
       formCtrl.clearKeyInputDom();
     },

@@ -25,7 +25,8 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
 
     // Unconfigured: "Not set", Get API key visible, Test/Replace/Clear hidden, inline key-row open, Enabled models hidden
     view.update(makeState({ snapshot: offline }));
-    assert.equal(root.querySelector("h2.sec-kicker")?.textContent, "Model providers");
+    assert.equal(root.querySelector("h2.sec-kicker")?.textContent, "Antigravity");
+    root.querySelector('[data-settings-row="gemini"]')!.click();
     const geminiCard = root.querySelector('[data-provider="gemini"]')!;
     assert.equal(geminiCard.getAttribute("aria-label"), null);
     assert.equal(geminiCard.querySelector("h3.prov-title")?.textContent, "Google AI Studio");
@@ -237,17 +238,14 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     const active = loadActiveSnapshot();
 
     view.update(makeState({ snapshot: active }));
+    root.querySelector('[data-settings-row="advanced-plan"]')!.click();
     const advDetails = root.querySelector("details.adv-details")!;
-    assert.equal(advDetails.open, false);
+    assert.equal(advDetails.open, true);
+    assert.equal(advDetails.classList.contains("is-detail-flat"), true);
     assert.equal(
       root.querySelector(".adv-hint")?.textContent,
       "Plan \u00b7 Updates \u00b7 Local proxy",
     );
-
-    // Toggle disclosure open
-    advDetails.open = true;
-    advDetails.dispatchEvent(new FakeEvent("toggle", { bubbles: false }));
-    assert.equal(calls.at(-1), "advOpen:true");
 
     // Antigravity plan radios: native <fieldset>/<legend>, explicit id/for, zero JS .sel class
     const planFieldset = root.querySelector("fieldset.plan-fieldset")!;
@@ -643,13 +641,14 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     const offline = loadOfflineSnapshot();
 
     view.update(makeState({ snapshot: offline }));
+    root.querySelector('[data-settings-row="ollama"]')!.click();
     const cards = root.querySelectorAll(".provider-stack > .prov-card");
-    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "ollama-local");
-    assert.equal(cards[cards.length - 2]?.getAttribute("data-provider"), "opencode-go");
-    assert.equal(cards[cards.length - 3]?.getAttribute("data-provider"), "openrouter");
+    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "opencode-go");
+    assert.equal(cards[cards.length - 2]?.getAttribute("data-provider"), "openrouter");
+    assert.equal(cards[cards.length - 3]?.getAttribute("data-provider"), "ollama-local");
     assert.equal(cards[cards.length - 4]?.getAttribute("data-provider"), "ollama");
     const ollamaCard = root.querySelector('[data-provider="ollama"]')!;
-    assert.equal(ollamaCard.querySelector("h3.prov-title")?.textContent, "Ollama");
+    assert.equal(ollamaCard.querySelector("h3.prov-title")?.textContent, "Ollama Cloud");
 
     // Cloud-only guardrail: zero connection-mode toggles or base_url inputs
     assert.equal(ollamaCard.querySelector('[role="switch"]'), null);

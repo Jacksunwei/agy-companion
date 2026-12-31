@@ -10,6 +10,9 @@ export interface FakeRect {
 export interface FakeEventInit {
   bubbles?: boolean;
   key?: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
   isComposing?: boolean;
   keyCode?: number;
   relatedTarget?: FakeNode | null;
@@ -21,6 +24,9 @@ export class FakeEvent {
   type: string;
   bubbles: boolean;
   key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
   isComposing: boolean;
   keyCode: number;
   relatedTarget: FakeNode | null;
@@ -35,6 +41,9 @@ export class FakeEvent {
     this.type = type;
     this.bubbles = init.bubbles ?? false;
     this.key = init.key ?? "";
+    this.altKey = init.altKey ?? false;
+    this.ctrlKey = init.ctrlKey ?? false;
+    this.metaKey = init.metaKey ?? false;
     this.isComposing = init.isComposing ?? false;
     this.keyCode = init.keyCode ?? 0;
     this.relatedTarget = init.relatedTarget ?? null;

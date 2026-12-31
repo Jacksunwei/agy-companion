@@ -1,0 +1,299 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import {
+  createSettingsHarness,
+  loadActiveSnapshot,
+  makeState,
+} from "./helpers/fixtures.ts";
+import { FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
+import type { SettingsSnapshot } from "../src/types.ts";
+
+let env: FakeDomEnv;
+
+beforeEach(() => {
+  env = installFakeDom();
+});
+
+afterEach(() => {
+  env.teardown();
+});
+
+function buildRichSnapshot(): SettingsSnapshot {
+  const base = loadActiveSnapshot();
+  return {
+    ...base,
+    antigravity_subscription_state: "ready",
+    antigravity_subscription: {
+      tier_name: "Google AI Pro",
+      email: "user@example.com",
+      groups: [
+        {
+          display_name: "Gemini Models",
+          buckets: [
+            { window: "5h", remaining_fraction: 0.72, resets_at_ms: 1_760_005_000_000, disabled: false },
+            { window: "weekly", remaining_fraction: 0.45, resets_at_ms: 1_760_200_000_000, disabled: false },
+          ],
+        },
+        {
+          display_name: "Claude and GPT models",
+          buckets: [
+            { window: "5h", remaining_fraction: 0.18, resets_at_ms: 1_760_005_000_000, disabled: false },
+            { window: "weekly", remaining_fraction: 0.04, resets_at_ms: 1_760_200_000_000, disabled: false },
+          ],
+        },
+      ],
+    },
+    codex_usage_limits: {
+      five_hour: { used_percent: 84, resets_at: 1_760_005_000, observed_at_ms: 1_760_000_000_000 },
+      weekly: { used_percent: 25, resets_at: 1_760_200_000, observed_at_ms: 1_760_000_000_000 },
+    },
+    ollama_balance: {
+      snapshot: {
+        included: null,
+        purchased_balance_usd: null,
+        session: { remaining_percent: 65, resets_at: null },
+        weekly: { remaining_percent: 3, resets_at: null },
+      },
+      fetched_at_ms: 1_760_000_000_000,
+      next_allowed_poll_at_ms: 1_760_060_000_000,
+      last_error: null,
+      last_attempt_at_ms: 1_760_000_000_000,
+      refreshing: false,
+    },
+    openrouter_key_status: {
+      label: "dev",
+      limit_usd: 25,
+      limit_remaining_usd: 18.4,
+      limit_reset: "monthly",
+      include_byok_in_limit: false,
+      usage_usd: 6.6,
+      usage_daily_usd: 1.2,
+      usage_weekly_usd: 3.4,
+      usage_monthly_usd: 6.6,
+      byok_usage_usd: 0,
+      byok_usage_daily_usd: 0,
+      byok_usage_weekly_usd: 0,
+      byok_usage_monthly_usd: 0,
+      is_free_tier: false,
+      rate_limit_requests: null,
+      rate_limit_interval: null,
+      free_model_daily_requests: null,
+      fetched_at_ms: 1_760_000_000_000,
+      next_allowed_poll_at_ms: 1_760_060_000_000,
+      last_error: null,
+    },
+    config: {
+      ...base.config,
+      providers: {
+        ...base.config.providers,
+        codex: {
+          ...base.config.providers.codex,
+          authenticated: true,
+          plan_type: "plus",
+          account_hint: "j***@example.com",
+        },
+        ollama: {
+          ...base.config.providers.ollama,
+          api_key_configured: true,
+          api_key_hint: "ol-...1234",
+          enabled_models: ["deepseek-v4.1-flash"],
+        },
+        ollama_local: {
+          enabled: true,
+          base_url: "http://127.0.0.1:11434",
+          enabled_models: ["qwen3:8b"],
+          timeout_secs: 300,
+          num_ctx: null,
+        },
+        openrouter: {
+          ...base.config.providers.openrouter,
+          api_key_configured: true,
+          api_key_hint: "sk-or-...9999",
+          enabled_models: ["deepseek/deepseek-v4.1-flash"],
+          zdr_only: true,
+        },
+        custom_endpoints: [
+          {
+            id: "deepseek",
+            name: "DeepSeek Direct",
+            base_url: "https://api.deepseek.com/v1",
+            enabled: true,
+            preset: "deepseek",
+            enabled_models: ["deepseek-reasoner"],
+            manual_models: [],
+            timeout_secs: 600,
+            api_key_configured: true,
+            api_key_hint: "sk-...abcd",
+          },
+        ],
+      },
+    },
+  };
+}
+
+describe("Settings Master -> Detail (Option C v3)", () => {
+  it("renders Level-1 Master list with Antigravity, 5 built-in providers (unified Ollama), Custom Endpoints + Add, and General & Advanced inline toggle", () => {
+    const { root, view, calls, tooltip } = createSettingsHarness(env);
+    const snap = buildRichSnapshot();
+    view.update(makeState({ snapshot: snap }));
+
+    const master = root.querySelector('[data-settings-view="master"]')!;
+    assert.equal(master.hidden, false);
+    assert.equal(view.getActiveRoute().kind, "master");
+
+    const rowKeys = [
+      "antigravity",
+      "gemini",
+      "codex",
+      "ollama",
+      "openrouter",
+      "opencode-go",
+      "custom:deepseek",
+      "custom-add",
+      "advanced-plan",
+      "auto-check-updates",
+      "advanced-proxy",
+    ];
+    for (const key of rowKeys) {
+      assert.ok(master.querySelector(`[data-settings-row="${key}"]`), `Expected Master row ${key}`);
+    }
+    assert.equal(master.querySelector('[data-settings-row="ollama-local"]'), null, "Ollama Local must be unified inside ollama row");
+
+    // Inline Auto-check for updates toggle calls action without drilling into Detail
+    const autoRow = master.querySelector('[data-settings-row="auto-check-updates"]')!;
+    const sw = autoRow.querySelector('button[role="switch"]')!;
+    assert.equal(sw.getAttribute("aria-checked"), "true");
+    sw.click();
+    assert.equal(calls.at(-1), "autoCheckUpdates:false");
+    assert.equal(view.getActiveRoute().kind, "master");
+
+    tooltip.destroy();
+  });
+
+  it("renders Level-1 quota micro-bars with neutral/amber(<=20%)/red(<=5%) thresholds and omits them on AI Studio & Custom Endpoints", () => {
+    const { root, view, tooltip } = createSettingsHarness(env);
+    const snap = buildRichSnapshot();
+    view.update(
+      makeState({
+        snapshot: snap,
+        openCodeGoConfigured: true,
+        openCodeGoEnabled: true,
+        openCodeGoUsage: {
+          rolling: { status: "ok", percent: 40, resets_at: null },
+          weekly: { status: "ok", percent: 82, resets_at: null },
+          monthly: { status: "ok", percent: 96, resets_at: null },
+        },
+      }),
+    );
+
+    const getItems = (rowKey: string) => {
+      const row = root.querySelector(`[data-settings-row="${rowKey}"]`)!;
+      return row.querySelectorAll(".l1-q-item");
+    };
+
+    // Antigravity: 2 groups (4 micro-bars), 18% amber (is-warn), 4% red (is-danger)
+    const agItems = getItems("antigravity");
+    assert.equal(agItems.length, 4);
+    assert.equal(agItems[0].classList.contains("is-warn"), false);
+    assert.equal(agItems[0].classList.contains("is-danger"), false);
+    assert.equal(agItems[2].classList.contains("is-warn"), true);
+    assert.equal(agItems[3].classList.contains("is-danger"), true);
+
+    // Codex: 5h 16% (amber), Wk 75% (neutral)
+    const codexItems = getItems("codex");
+    assert.equal(codexItems.length, 2);
+    assert.equal(codexItems[0].querySelector(".l1-q-lbl")?.textContent, "5h");
+    assert.equal(codexItems[0].querySelector(".l1-q-val")?.textContent, "16%");
+    assert.equal(codexItems[0].classList.contains("is-warn"), true);
+    assert.equal(codexItems[1].classList.contains("is-warn"), false);
+
+    // Ollama: Ses 65% (neutral), Wk 3% (red)
+    const ollamaItems = getItems("ollama");
+    assert.equal(ollamaItems.length, 2);
+    assert.equal(ollamaItems[0].querySelector(".l1-q-val")?.textContent, "65%");
+    assert.equal(ollamaItems[1].classList.contains("is-danger"), true);
+
+    // OpenRouter: Cap $18.40 / $25
+    const orItems = getItems("openrouter");
+    assert.equal(orItems.length, 1);
+    assert.equal(orItems[0].querySelector(".l1-q-lbl")?.textContent, "Cap");
+    assert.equal(orItems[0].querySelector(".l1-q-val")?.textContent, "$18.40 / $25");
+
+    // OpenCode Go: 5h 60% (neutral), Wk 18% (amber), Mo 4% (red)
+    const ocItems = getItems("opencode-go");
+    assert.equal(ocItems.length, 3);
+    assert.equal(ocItems[0].classList.contains("is-warn"), false);
+    assert.equal(ocItems[1].classList.contains("is-warn"), true);
+    assert.equal(ocItems[2].classList.contains("is-danger"), true);
+
+    // AI Studio & Custom Endpoints must NOT render quota micro-bars
+    assert.equal(getItems("gemini").length, 0);
+    assert.equal(getItems("custom:deepseek").length, 0);
+
+    tooltip.destroy();
+  });
+
+  it("supports drill-down, Back button, Escape, Alt+ArrowLeft, popToMaster, and auto-drill focus helpers", () => {
+    const { root, view, tooltip } = createSettingsHarness(env);
+    const snap = buildRichSnapshot();
+    view.update(makeState({ snapshot: snap }));
+
+    const backBtn = root.querySelector('button[data-settings-back="true"]')!;
+    const master = root.querySelector('[data-settings-view="master"]')!;
+
+    // Drill into each built-in provider, custom endpoint, and advanced view
+    const targets: Array<[string, string]> = [
+      ["antigravity", "antigravity"],
+      ["gemini", "gemini"],
+      ["codex", "codex"],
+      ["ollama", "ollama"],
+      ["openrouter", "openrouter"],
+      ["opencode-go", "opencode-go"],
+      ["custom:deepseek", "custom"],
+      ["custom-add", "custom-add"],
+      ["advanced-plan", "advanced"],
+      ["advanced-proxy", "advanced"],
+    ];
+    for (const [rowKey, expectedKind] of targets) {
+      root.querySelector(`[data-settings-row="${rowKey}"]`)!.click();
+      assert.equal(view.getActiveRoute().kind, expectedKind, `Click ${rowKey} -> ${expectedKind}`);
+      assert.equal(master.hidden, true);
+      backBtn.click();
+      assert.equal(view.getActiveRoute().kind, "master");
+      assert.equal(master.hidden, false);
+    }
+
+    // Escape pops back to Master
+    root.querySelector('[data-settings-row="codex"]')!.click();
+    assert.equal(view.getActiveRoute().kind, "codex");
+    assert.equal(view.handleEscape(), true);
+    assert.equal(view.getActiveRoute().kind, "master");
+    assert.equal(view.handleEscape(), false);
+
+    // Alt+ArrowLeft pops back to Master
+    root.querySelector('[data-settings-row="ollama"]')!.click();
+    assert.equal(view.getActiveRoute().kind, "ollama");
+    env.document.dispatchEvent(new FakeEvent("keydown", { key: "ArrowLeft", altKey: true }));
+    assert.equal(view.getActiveRoute().kind, "master");
+
+    // popToMaster (active Settings tab click) pops back to Master
+    root.querySelector('[data-settings-row="openrouter"]')!.click();
+    assert.equal(view.getActiveRoute().kind, "openrouter");
+    view.popToMaster();
+    assert.equal(view.getActiveRoute().kind, "master");
+
+    // focus* helpers auto-drill into their target provider
+    view.focusKeyInput();
+    assert.equal(view.getActiveRoute().kind, "gemini");
+    view.popToMaster();
+
+    view.focusOllamaKeyInput();
+    assert.equal(view.getActiveRoute().kind, "ollama");
+    view.popToMaster();
+
+    view.focusOpenRouterKeyInput();
+    assert.equal(view.getActiveRoute().kind, "openrouter");
+
+    tooltip.destroy();
+  });
+});

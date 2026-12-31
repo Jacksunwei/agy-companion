@@ -267,6 +267,7 @@ describe("Quota views & Antigravity subscription", () => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       view.update(makeState({ snapshot: snapshotFor(subscription()) }));
+      view.navigate({ kind: "antigravity" });
       const stack = root.querySelector(".provider-stack")!;
       assert.equal(stack.children[0].getAttribute("data-provider"), "antigravity");
       const card = root.querySelector('.card.prov-card[data-provider="antigravity"]')!;
@@ -427,6 +428,7 @@ describe("Quota views & Antigravity subscription", () => {
 
       // 1) Cold-start loading state
       view.update(makeState({ snapshot: snapshotFor(null, "loading") }));
+      view.navigate({ kind: "antigravity" });
       assert.equal(card.hidden, false);
       assert.equal(pill.className, "tag codex-status-tag");
       assert.equal(pill.classList.contains("tag-ok"), false);

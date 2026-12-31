@@ -12,7 +12,7 @@ import {
 import { createOllamaLimitsView } from "./codex_limits.ts";
 import { createCodexSettingsCard } from "./codex_settings.ts";
 import { createCustomEndpointsSection } from "./custom_endpoints.ts";
-import { el, type TooltipController } from "./dom.ts";
+import { createIcon, el, svgEl, type TooltipController } from "./dom.ts";
 import { createOllamaLocalSettingsCard } from "./ollama_local_settings.ts";
 import {
   createOpenCodeGoCard,
@@ -27,9 +27,18 @@ import {
   createModelChipStrip,
   type ModelChipItem,
 } from "./provider_card.ts";
+import {
+  createProviderLogoSvg,
+  type KnownProviderLogoId,
+} from "./provider_logos.ts";
+import {
+  createSettingsMasterView,
+  type SettingsDetailRoute,
+} from "./settings_master.ts";
 import { isWriteInFlight } from "./state.ts";
 import type { AppState } from "./types.ts";
 
+export type { SettingsDetailRoute } from "./settings_master.ts";
 export type SettingsViewActions = AdvancedSettingsActions;
 
 export interface SettingsViewDeps {
@@ -44,6 +53,10 @@ export interface SettingsViewController {
   providerStack: HTMLElement;
   openCodeGo: OpenCodeGoCardController;
   update: (state: AppState) => void;
+  navigate: (route: SettingsDetailRoute) => void;
+  getActiveRoute: () => SettingsDetailRoute;
+  popToMaster: () => void;
+  handleEscape: () => boolean;
   clearKeyInputDom: () => void;
   focusKeyInput: () => void;
   clearCodexManualInputDom: () => void;
@@ -52,6 +65,7 @@ export interface SettingsViewController {
   clearOpenRouterKeyInputDom: () => void;
   focusOpenRouterKeyInput: () => void;
   closeOpenRouterTray: () => void;
+  isOpenRouterTrayOpen: () => boolean;
   clearCustomEndpointKeyInputDom: () => void;
   hydrateCustomEndpoints: (state: AppState) => void;
   handleCustomEndpointsEscape: () => boolean;
@@ -61,13 +75,53 @@ export interface SettingsViewController {
 const OLLAMA_KEY_PORTAL_URL = "https://ollama.com/settings/keys";
 const OLLAMA_KEY_PORTAL_DISPLAY = "ollama.com/settings/keys";
 
+function createBackChevronSvg(): SVGElement {
+  const svg = svgEl("svg", {
+    viewBox: "0 0 16 16",
+    "aria-hidden": "true",
+    focusable: "false",
+  });
+  svg.append(svgEl("path", { d: "M10 3.5 L5.5 8 L10 12.5" }));
+  return svg;
+}
+
 export function createSettingsView(deps: SettingsViewDeps): SettingsViewController {
   const { advanced, providers, openCodeGo, tooltip } = deps;
   const root = el("div", "settings-panel");
 
-  // Section A: Model providers
-  root.append(el("h2", "sec-kicker", "Model providers"));
-  const providerStack = el("div", "provider-stack");
+  let activeRoute: SettingsDetailRoute = { kind: "master" };
+  let latestState: AppState | null = null;
+  let knownCustomIdsOnAdd = new Set<string>();
+  let lastHeaderBrandSig = "";
+
+  // Level 1: Master View
+  const masterView = createSettingsMasterView({
+    onNavigate: (route) => {
+      navigate(route);
+    },
+    onToggleAutoCheckUpdates: (enabled) => {
+      advanced.onToggleAutoCheckUpdates(enabled);
+    },
+  });
+
+  // Level 2: Sticky Detail Header + Persistent Provider Stack
+  const detailWrap = el("div", "settings-detail-wrap");
+  detailWrap.hidden = true;
+
+  const stickyHdr = el("div", "detail-sticky-hdr");
+  const backBtn = el("button", "back-btn");
+  backBtn.type = "button";
+  backBtn.dataset.settingsBack = "true";
+  backBtn.append(createBackChevronSvg(), el("span", null, "Settings"));
+  backBtn.addEventListener("click", () => {
+    popToMaster();
+  });
+  const hdrSep = el("span", "detail-hdr-sep");
+  const hdrIconSlot = el("span", "detail-hdr-icon");
+  const hdrTitleEl = el("h2", "detail-hdr-title", "");
+  stickyHdr.append(backBtn, hdrSep, hdrIconSlot, hdrTitleEl);
+
+  const providerStack = el("div", "provider-stack detail-body");
 
   const antigravityCard = createAntigravityCard();
   providerStack.append(antigravityCard.root);
@@ -109,10 +163,10 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   const codexCard = createCodexSettingsCard(providers.codex, tooltip);
   providerStack.append(codexCard.root);
 
-  // Provider 3: Ollama Cloud
+  // Provider 3: Ollama Cloud + Local (unified inside "ollama" detail view)
   const ollamaKeySection = createApiKeySection({
     provider: "ollama",
-    title: "Ollama",
+    title: "Ollama Cloud",
     inputId: "ollama-api-key",
     inputLabel: "Ollama API key",
     unconfiguredPlaceholder: "Paste Ollama API key",
@@ -144,6 +198,9 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   ollamaKeySection.root.append(ollamaChipStrip.root, ollamaLimitsView.root);
   providerStack.append(ollamaKeySection.root);
 
+  const ollamaLocalCard = createOllamaLocalSettingsCard(providers.ollamaLocal, tooltip);
+  providerStack.append(ollamaLocalCard.root);
+
   // Provider 4: OpenRouter
   const openRouterCard = createOpenRouterSettingsCard(providers.openrouter, tooltip);
   providerStack.append(openRouterCard.root);
@@ -152,12 +209,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   const openCodeGoCard = createOpenCodeGoCard(openCodeGo);
   providerStack.append(openCodeGoCard.root);
 
-  // Provider 6: Ollama Local
-  const ollamaLocalCard = createOllamaLocalSettingsCard(providers.ollamaLocal, tooltip);
-  providerStack.append(ollamaLocalCard.root);
-
-  let latestState: AppState | null = null;
-  // Provider 7: Custom OpenAI-compatible Endpoints
+  // Provider 6: Custom OpenAI-compatible Endpoints
   const customEndpointsCard = createCustomEndpointsSection({
     callTool: openCodeGo.callTool,
     onOpenExternalUrl: openCodeGo.onOpenExternalUrl,
@@ -173,18 +225,163 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   });
   providerStack.append(customEndpointsCard.root);
 
-  root.append(providerStack);
-
-  // Section B: Collapsed Advanced Disclosure
+  // General & Advanced Detail
   const advSection = createAdvancedSettingsSection(advanced);
-  root.append(advSection.root);
+  advSection.setForceOpen(true);
+  providerStack.append(advSection.root);
+
+  detailWrap.append(stickyHdr, providerStack);
+  root.append(masterView.root, detailWrap);
+
+  const setHeaderBrand = (
+    title: string,
+    logoId: KnownProviderLogoId | "gear",
+    customHint?: string,
+  ): void => {
+    hdrTitleEl.textContent = title;
+    const sig = `${logoId}:${customHint ?? ""}`;
+    if (sig === lastHeaderBrandSig) return;
+    lastHeaderBrandSig = sig;
+    if (logoId === "gear") {
+      hdrIconSlot.className = "detail-hdr-icon";
+      hdrIconSlot.replaceChildren(createIcon("gear"));
+    } else if (logoId === "antigravity") {
+      hdrIconSlot.className = "detail-hdr-icon ic-ag";
+      hdrIconSlot.replaceChildren(createProviderLogoSvg("antigravity", { size: 20 }));
+    } else {
+      hdrIconSlot.className = "detail-hdr-icon";
+      hdrIconSlot.replaceChildren(
+        createProviderLogoSvg(logoId, { size: 13, customHint }),
+      );
+    }
+  };
+
+  const syncRouteDom = (state: AppState | null): void => {
+    const isMaster = activeRoute.kind === "master";
+    masterView.root.hidden = !isMaster;
+    detailWrap.hidden = isMaster;
+    root.classList.toggle("is-detail-mode", !isMaster);
+
+    if (isMaster) {
+      customEndpointsCard.setDetailFilter({ kind: "all" });
+      return;
+    }
+
+    const kind = activeRoute.kind;
+    antigravityCard.root.hidden = kind !== "antigravity";
+    geminiKeySection.root.hidden = kind !== "gemini";
+    codexCard.root.hidden = kind !== "codex";
+    ollamaKeySection.root.hidden = kind !== "ollama";
+    ollamaLocalCard.root.hidden = kind !== "ollama";
+    openRouterCard.root.hidden = kind !== "openrouter";
+    openCodeGoCard.root.hidden = kind !== "opencode-go";
+    customEndpointsCard.root.hidden = kind !== "custom" && kind !== "custom-add";
+    advSection.root.hidden = kind !== "advanced";
+
+    if (kind === "antigravity") {
+      setHeaderBrand("Antigravity", "antigravity");
+    } else if (kind === "gemini") {
+      setHeaderBrand("Google AI Studio", "gemini");
+    } else if (kind === "codex") {
+      setHeaderBrand("OpenAI Codex", "codex");
+    } else if (kind === "ollama") {
+      setHeaderBrand("Ollama", "ollama");
+    } else if (kind === "openrouter") {
+      setHeaderBrand("OpenRouter", "openrouter");
+    } else if (kind === "opencode-go") {
+      setHeaderBrand("OpenCode Go", "opencode-go");
+    } else if (activeRoute.kind === "custom") {
+      const targetId = activeRoute.id;
+      const ep = state?.snapshot?.config.providers.custom_endpoints?.find(
+        (e) => e.id === targetId,
+      );
+      const hint = ep ? `${ep.preset ?? ""} ${ep.name} ${ep.base_url}`.trim() : "";
+      setHeaderBrand(ep?.name ?? targetId, "custom", hint);
+      customEndpointsCard.setDetailFilter({ kind: "endpoint", id: targetId });
+    } else if (kind === "custom-add") {
+      setHeaderBrand("Add Endpoint", "custom");
+      customEndpointsCard.setDetailFilter({ kind: "form" });
+    } else if (kind === "advanced") {
+      setHeaderBrand("General & Advanced", "gear");
+    }
+  };
+
+  const navigate = (route: SettingsDetailRoute): void => {
+    tooltip.hideNow();
+    if (activeRoute.kind === "openrouter" && route.kind !== "openrouter") {
+      openRouterCard.closeTray();
+    }
+    if (route.kind === "custom-add") {
+      const existing = latestState?.snapshot?.config.providers.custom_endpoints ?? [];
+      knownCustomIdsOnAdd = new Set(existing.map((e) => e.id));
+      activeRoute = route;
+      if (latestState && !latestState.customEndpointForm) {
+        customEndpointsCard.actions.openAddForm(null);
+      }
+    } else {
+      activeRoute = route;
+    }
+    syncRouteDom(latestState);
+    if (latestState) {
+      update(latestState);
+    }
+    const scroller = root.closest(".pane-scroll");
+    if (scroller) {
+      scroller.scrollTop = 0;
+    }
+  };
+
+  const popToMaster = (): void => {
+    if (activeRoute.kind === "master") return;
+    openRouterCard.closeTray();
+    if (latestState?.customEndpointForm && !isWriteInFlight(latestState)) {
+      customEndpointsCard.actions.cancelForm();
+    }
+    activeRoute = { kind: "master" };
+    syncRouteDom(latestState);
+    if (latestState) {
+      update(latestState);
+    }
+    const scroller = root.closest(".pane-scroll");
+    if (scroller) {
+      scroller.scrollTop = 0;
+    }
+  };
+
+  const handleAltBack = (event: KeyboardEvent): void => {
+    if (root.hidden || activeRoute.kind === "master") return;
+    if (event.altKey && event.key === "ArrowLeft" && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      popToMaster();
+    }
+  };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", handleAltBack);
+  }
 
   const update = (state: AppState): void => {
     latestState = state;
     const snap = state.snapshot;
-    setLiveCustomEndpointsMeta(snap?.config.providers.custom_endpoints ?? []);
+    const customEndpoints = snap?.config.providers.custom_endpoints ?? [];
+    setLiveCustomEndpointsMeta(customEndpoints);
+
+    // Reconcile dynamic custom endpoint routes
+    if (activeRoute.kind === "custom") {
+      const targetId = activeRoute.id;
+      const stillExists = customEndpoints.some((e) => e.id === targetId);
+      if (!stillExists) {
+        activeRoute = { kind: "master" };
+      }
+    } else if (activeRoute.kind === "custom-add" && !state.customEndpointForm) {
+      const newlyAdded = customEndpoints.find((e) => !knownCustomIdsOnAdd.has(e.id));
+      activeRoute = newlyAdded ? { kind: "custom", id: newlyAdded.id } : { kind: "master" };
+    }
+
     const canCall = state.connected && !state.standalone;
     const writeBusy = isWriteInFlight(state);
+
+    masterView.update(state, writeBusy);
+    syncRouteDom(state);
 
     const gemini = snap?.config.providers.gemini;
     const geminiConfigured = gemini?.api_key_configured === true;
@@ -219,6 +416,10 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       snap?.antigravity_subscription,
       sidecarHealthy ? snap?.antigravity_subscription_state : null,
     );
+    if (activeRoute.kind !== "antigravity") {
+      antigravityCard.root.hidden = true;
+    }
+
     codexCard.update(state, writeBusy);
 
     const ollama = snap?.config.providers.ollama;
@@ -248,9 +449,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     });
 
     ollamaLimitsView.update(
-      ollamaConfigured &&
-        state.sidecarStatus !== "session_expired" &&
-        state.sidecarStatus !== "disconnected",
+      ollamaConfigured && sidecarHealthy,
       snap?.ollama_balance,
     );
 
@@ -261,19 +460,51 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     advSection.update(state, writeBusy);
   };
 
+  const handleEscape = (): boolean => {
+    if (openRouterCard.isTrayOpen()) {
+      openRouterCard.closeTray();
+      return true;
+    }
+    if (customEndpointsCard.handleEscape()) {
+      if (activeRoute.kind === "custom-add" && !latestState?.customEndpointForm) {
+        popToMaster();
+      }
+      return true;
+    }
+    if (activeRoute.kind !== "master") {
+      popToMaster();
+      return true;
+    }
+    return false;
+  };
+
   return {
     root,
     providerStack,
     openCodeGo: openCodeGoCard,
     update,
+    navigate,
+    getActiveRoute: () => activeRoute,
+    popToMaster,
+    handleEscape,
     clearKeyInputDom: () => geminiKeySection.clearKeyInputDom(),
-    focusKeyInput: () => geminiKeySection.focusKeyInput(),
+    focusKeyInput: () => {
+      if (activeRoute.kind !== "gemini") navigate({ kind: "gemini" });
+      geminiKeySection.focusKeyInput();
+    },
     clearCodexManualInputDom: () => codexCard.clearManualInputDom(),
     clearOllamaKeyInputDom: () => ollamaKeySection.clearKeyInputDom(),
-    focusOllamaKeyInput: () => ollamaKeySection.focusKeyInput(),
+    focusOllamaKeyInput: () => {
+      if (activeRoute.kind !== "ollama") navigate({ kind: "ollama" });
+      ollamaKeySection.focusKeyInput();
+    },
     clearOpenRouterKeyInputDom: () => openRouterCard.clearKeyInputDom(),
-    focusOpenRouterKeyInput: () => openRouterCard.focusKeyInput(),
+    focusOpenRouterKeyInput: () => {
+      if (activeRoute.kind !== "openrouter") navigate({ kind: "openrouter" });
+      openRouterCard.focusKeyInput();
+    },
     closeOpenRouterTray: () => openRouterCard.closeTray(),
+    isOpenRouterTrayOpen: () => openRouterCard.isTrayOpen(),
     clearCustomEndpointKeyInputDom: () => customEndpointsCard.clearDraftKeyInputDom(),
     hydrateCustomEndpoints: (state) => {
       const endpoints = state.snapshot?.config.providers.custom_endpoints ?? [];
@@ -281,6 +512,9 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     },
     handleCustomEndpointsEscape: () => customEndpointsCard.handleEscape(),
     destroy: () => {
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("keydown", handleAltBack);
+      }
       antigravityCard.destroy();
       geminiChipStrip.destroy();
       codexCard.destroy();

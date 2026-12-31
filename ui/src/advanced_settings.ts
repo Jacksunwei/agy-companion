@@ -15,6 +15,7 @@ export interface AdvancedSettingsActions {
 export interface AdvancedSettingsController {
   root: HTMLDetailsElement;
   update: (state: AppState, writeBusy: boolean) => void;
+  setForceOpen: (forceOpen: boolean) => void;
 }
 
 const PLAN_OPTIONS: ReadonlyArray<{
@@ -192,14 +193,17 @@ export function createAdvancedSettingsSection(
 
   advDetails.append(advBody);
 
+  let forceOpenMode = false;
+
   const update = (state: AppState, writeBusy: boolean): void => {
     const snap = state.snapshot;
     const platform = snap?.platform ?? "macos";
     const hostSurface = snap?.host_surface ?? "desktop_sidecar";
     const canCall = state.connected && !state.standalone;
 
-    if (advDetails.open !== state.advOpen) {
-      advDetails.open = state.advOpen;
+    const targetOpen = forceOpenMode ? true : state.advOpen;
+    if (advDetails.open !== targetOpen) {
+      advDetails.open = targetOpen;
     }
     advHintEl.textContent =
       platform === "windows"
@@ -335,5 +339,12 @@ export function createAdvancedSettingsSection(
   return {
     root: advDetails,
     update,
+    setForceOpen: (forceOpen: boolean) => {
+      forceOpenMode = forceOpen;
+      advDetails.classList.toggle("is-detail-flat", forceOpen);
+      if (forceOpen) {
+        advDetails.open = true;
+      }
+    },
   };
 }
