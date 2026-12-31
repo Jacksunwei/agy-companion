@@ -219,5 +219,32 @@
         "detail": "Cleaner install/uninstall status, colored agyc --hub startup banner, and dark Settings defaults."
       }
     ]
+  },
+  {
+    "minor": "1.3",
+    "prevLabel": "1.2",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Custom OpenAI-compatible endpoints",
+        "detail": "Connect any /chat/completions API, relay, or keyless localhost gateway in Settings with zero-restart hot-reload."
+      },
+      {
+        "kind": "new",
+        "title": "Built-in DeepSeek preset",
+        "detail": "One-click DeepSeek setup with live model discovery, reasoning effort submenus, and multi-turn reasoning_content."
+      },
+      {
+        "kind": "new",
+        "title": "Manual models & gateway controls",
+        "detail": "Add manual model IDs with custom labels, configure session ID headers for cache hits, and tune capabilities."
+      },
+      {
+        "kind": "improved",
+        "title": "Cleaner Monitor & Usage grouping",
+        "detail": "Strips thinking-effort and provider suffixes consistently across all providers and attributes custom endpoints cleanly."
+      }
+    ]
   }
 ]

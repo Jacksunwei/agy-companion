@@ -4,8 +4,16 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
+Bring **Custom OpenAI-Compatible Endpoints** and a built-in **DeepSeek** preset into Antigravity — connect any `/chat/completions` API, relay, or keyless localhost gateway alongside built-in providers with live model discovery, configurable session headers, and zero-restart hot-reload.
+
 ### Added
-- **Custom OpenAI-Compatible Endpoints & DeepSeek preset** — Add any `/chat/completions` provider, relay/gateway, or keyless local loopback server (`http://127.0.0.1` / `http://localhost`, remote endpoints require `https://`) in **Settings → Custom Endpoints**, or pick the built-in **DeepSeek** preset with multi-turn `reasoning_content` support for DeepSeek Reasoner tool calls. Base URLs preserve custom versioned paths (`/v1`, `/api/v3`, `/api/paas/v4`, `/v1beta/openai`), discover and search models via `GET /models`, fall back smoothly to manual model IDs when `/models` is unavailable, store optional API keys in isolated `0600` files, hot-reload live without restarting the proxy, and attribute Monitor and Usage & Costs per endpoint ([#415](https://github.com/Jacksunwei/agy-companion/issues/415), [#362](https://github.com/Jacksunwei/agy-companion/issues/362)).
+- **Custom OpenAI-Compatible Endpoints & DeepSeek preset** — Add any `/chat/completions` provider, relay/gateway, or keyless local loopback server (`http://127.0.0.1` / `http://localhost`, remote endpoints require `https://`) in **Settings → Custom Endpoints**, or pick the built-in **DeepSeek** preset with multi-turn `reasoning_content` support for DeepSeek Reasoner tool calls. Base URLs preserve custom versioned paths (`/v1`, `/api/v3`, `/api/paas/v4`, `/v1beta/openai`), discover and search models via `GET /models` (including context window, max output tokens, image support, and reported reasoning effort levels), fall back smoothly to manual model IDs with optional display names when `/models` is unavailable, send a configurable `Session ID header` (`x-session-id` by default, blank to disable) for gateway prompt-cache stickiness, store optional API keys in isolated `0600` `auth/custom-<id>.json` files, hot-reload live without restarting the proxy, bypass system proxies for loopback URLs, and attribute Monitor and Usage & Costs per endpoint without guessing unrelated list prices ([#415](https://github.com/Jacksunwei/agy-companion/issues/415), [#362](https://github.com/Jacksunwei/agy-companion/issues/362)).
+
+### Improved
+- **Consistent Monitor & Usage base-model grouping** — Monitor and Usage now strip trailing thinking-effort (`Off` / `On` / `Minimal` / `Low` / `Medium` / `High` / `XHigh` / `Max`) and provider suffixes consistently across all built-in and custom providers while preserving model variant tags like `(TEE)`, `(free)`, and `~v1`.
+- **Docs & demos** — Added the Orca `agyc` configuration guide and animated demos for `agyc`, `agyc --hub`, and Orca.
 
 ## [1.2.2] - 2026-12-28
 
@@ -352,7 +360,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Jacksunwei/agy-companion/compare/v1.1.0...v1.2.1
 [1.1.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.1...v1.1.0
