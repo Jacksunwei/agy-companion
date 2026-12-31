@@ -2,8 +2,12 @@ import { formatCaughtError } from "./decoder_primitives.ts";
 import { DEV_DEBUG_TOOLS } from "./dev_debug/bridge.ts";
 import type {
   ApiKeyPatch,
+  DeleteCustomEndpointArgs,
+  DiscoverCustomModelsArgs,
+  SaveCustomEndpointArgs,
   SaveSettingsArgs,
   TestConnectionProvider,
+  TestCustomEndpointArgs,
   UsageRange,
 } from "./types.ts";
 
@@ -33,7 +37,11 @@ export type AllowedSidecarTool =
   | "cancel_reopen_with_companion"
   | "get_opencode_go"
   | "save_opencode_go"
-  | "test_opencode_go";
+  | "test_opencode_go"
+  | "save_custom_endpoint"
+  | "delete_custom_endpoint"
+  | "discover_custom_models"
+  | "test_custom_endpoint";
 
 export interface SidecarToolArgsMap {
   get_settings: { wake?: boolean; online?: boolean };
@@ -61,6 +69,10 @@ export interface SidecarToolArgsMap {
   get_opencode_go: Record<string, never>;
   save_opencode_go: { api_key?: ApiKeyPatch; enabled_models?: string[] };
   test_opencode_go: Record<string, never>;
+  save_custom_endpoint: SaveCustomEndpointArgs;
+  delete_custom_endpoint: DeleteCustomEndpointArgs;
+  discover_custom_models: DiscoverCustomModelsArgs;
+  test_custom_endpoint: TestCustomEndpointArgs;
 }
 
 const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<string>([
@@ -84,6 +96,10 @@ const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<string>([
   "get_opencode_go",
   "save_opencode_go",
   "test_opencode_go",
+  "save_custom_endpoint",
+  "delete_custom_endpoint",
+  "discover_custom_models",
+  "test_custom_endpoint",
   ...DEV_DEBUG_TOOLS,
 ]);
 
@@ -96,6 +112,8 @@ const CONVERSATION_SCOPED_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarToo
   "disconnect_codex",
   "reopen_with_companion",
   "cancel_reopen_with_companion",
+  "save_custom_endpoint",
+  "delete_custom_endpoint",
 ]);
 
 const CONVERSATION_ID_RE = /^[0-9A-Za-z_-]{6,64}$/;
@@ -413,4 +431,36 @@ export async function callSidecarDynamic<T>(
     bodyObj.conversation_id = ctx.conversationId;
   }
   return postSidecarTool(ctx, toolName, bodyObj, parser);
+}
+
+export async function saveCustomEndpointApi<T>(
+  ctx: SidecarContext,
+  args: SaveCustomEndpointArgs,
+  parser: (raw: unknown) => T | null,
+): Promise<SidecarApiOutcome<T>> {
+  return callSidecarApi(ctx, "save_custom_endpoint", args, parser);
+}
+
+export async function deleteCustomEndpointApi<T>(
+  ctx: SidecarContext,
+  args: DeleteCustomEndpointArgs,
+  parser: (raw: unknown) => T | null,
+): Promise<SidecarApiOutcome<T>> {
+  return callSidecarApi(ctx, "delete_custom_endpoint", args, parser);
+}
+
+export async function discoverCustomModelsApi<T>(
+  ctx: SidecarContext,
+  args: DiscoverCustomModelsArgs,
+  parser: (raw: unknown) => T | null,
+): Promise<SidecarApiOutcome<T>> {
+  return callSidecarApi(ctx, "discover_custom_models", args, parser);
+}
+
+export async function testCustomEndpointApi<T>(
+  ctx: SidecarContext,
+  args: TestCustomEndpointArgs,
+  parser: (raw: unknown) => T | null,
+): Promise<SidecarApiOutcome<T>> {
+  return callSidecarApi(ctx, "test_custom_endpoint", args, parser);
 }

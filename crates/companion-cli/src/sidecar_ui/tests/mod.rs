@@ -14,6 +14,7 @@ use tempfile::TempDir;
 
 mod auth;
 mod core_routes;
+mod custom_endpoints;
 mod ls_refresh_and_opencode_go;
 mod ls_snapshot;
 mod ollama_local;

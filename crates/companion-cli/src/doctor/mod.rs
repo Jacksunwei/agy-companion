@@ -243,7 +243,11 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     let (config_path_display, resolved_config_path, loaded_config) =
         checks_runtime::check_config(options.config_override.as_deref(), &mut checks);
 
-    let auth_summary = checks_auth::check_auth_checks(resolved_config_path.as_deref(), &mut checks);
+    let auth_summary = checks_auth::check_auth_checks(
+        resolved_config_path.as_deref(),
+        loaded_config.as_ref(),
+        &mut checks,
+    );
 
     let target_port = options
         .port_override
@@ -270,7 +274,10 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             .as_ref()
             .is_some_and(|c| c.providers.ollama_local.enabled)
         || auth_summary.has_valid_openrouter_auth
-        || auth_summary.has_valid_opencode_go_auth;
+        || auth_summary.has_valid_opencode_go_auth
+        || loaded_config
+            .as_ref()
+            .is_some_and(|c| c.providers.custom_endpoints.iter().any(|e| e.enabled));
 
     checks_cli_hub::check_cli_hub_checks(
         checks_cli_hub::CliHubCheckContext {

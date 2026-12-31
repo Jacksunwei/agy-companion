@@ -124,7 +124,8 @@ export function hasConfiguredByomProvider(
     snapshot.config.providers.codex.authenticated ||
     snapshot.config.providers.ollama.api_key_configured ||
     snapshot.config.providers.ollama_local?.enabled === true ||
-    snapshot.config.providers.openrouter.api_key_configured
+    snapshot.config.providers.openrouter.api_key_configured ||
+    (snapshot.config.providers.custom_endpoints?.some((e) => e.enabled) ?? false)
   );
 }
 
@@ -184,6 +185,7 @@ export function isWriteInFlight(state: AppState, excludeOpenCodeGo = false): boo
     state.openrouterSaving === true ||
     state.openrouterClearing === true ||
     state.openrouterZdrSaving === true ||
+    state.customEndpointBusy === true ||
     (!excludeOpenCodeGo && state.opencodeGoBusy === true)
   );
 }
@@ -544,6 +546,11 @@ export function createInitialAppState(): AppState {
     ollamaLocalCatalogError: null,
     ollamaLocalFeedback: null,
     ollamaLocalModelFeedback: null,
+
+    customEndpointBusy: false,
+    customEndpointForm: null,
+    customEndpointResults: {},
+    customEndpointListFeedback: null,
 
     usageRange: "7d",
     usageUnit: "usd",

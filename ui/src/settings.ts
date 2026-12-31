@@ -11,6 +11,7 @@ import {
 } from "./catalogs.ts";
 import { createOllamaLimitsView } from "./codex_limits.ts";
 import { createCodexSettingsCard } from "./codex_settings.ts";
+import { createCustomEndpointsSection } from "./custom_endpoints.ts";
 import { el, type TooltipController } from "./dom.ts";
 import { createOllamaLocalSettingsCard } from "./ollama_local_settings.ts";
 import {
@@ -19,6 +20,7 @@ import {
   type OpenCodeGoCardDeps,
 } from "./opencode_go.ts";
 import { createOpenRouterSettingsCard } from "./openrouter_settings.ts";
+import { setLiveCustomEndpointsMeta } from "./pricing.ts";
 import type { ProviderActionSet } from "./provider_actions.ts";
 import {
   createApiKeySection,
@@ -50,6 +52,9 @@ export interface SettingsViewController {
   clearOpenRouterKeyInputDom: () => void;
   focusOpenRouterKeyInput: () => void;
   closeOpenRouterTray: () => void;
+  clearCustomEndpointKeyInputDom: () => void;
+  hydrateCustomEndpoints: (state: AppState) => void;
+  handleCustomEndpointsEscape: () => boolean;
   destroy: () => void;
 }
 
@@ -151,6 +156,23 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   const ollamaLocalCard = createOllamaLocalSettingsCard(providers.ollamaLocal, tooltip);
   providerStack.append(ollamaLocalCard.root);
 
+  let latestState: AppState | null = null;
+  // Provider 7: Custom OpenAI-compatible Endpoints
+  const customEndpointsCard = createCustomEndpointsSection({
+    callTool: openCodeGo.callTool,
+    onOpenExternalUrl: openCodeGo.onOpenExternalUrl,
+    tooltip,
+    canCall: openCodeGo.canCall,
+    onCatalogMutated: openCodeGo.onCatalogMutated,
+    bumpSnapshotEpoch: openCodeGo.bumpSnapshotEpoch,
+    onRequestRender: () => {
+      if (latestState) {
+        update(latestState);
+      }
+    },
+  });
+  providerStack.append(customEndpointsCard.root);
+
   root.append(providerStack);
 
   // Section B: Collapsed Advanced Disclosure
@@ -158,7 +180,9 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   root.append(advSection.root);
 
   const update = (state: AppState): void => {
+    latestState = state;
     const snap = state.snapshot;
+    setLiveCustomEndpointsMeta(snap?.config.providers.custom_endpoints ?? []);
     const canCall = state.connected && !state.standalone;
     const writeBusy = isWriteInFlight(state);
 
@@ -233,6 +257,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     openRouterCard.update(state, writeBusy);
     openCodeGoCard.update(isWriteInFlight(state, true));
     ollamaLocalCard.update(state, writeBusy);
+    customEndpointsCard.update(state, writeBusy);
     advSection.update(state, writeBusy);
   };
 
@@ -249,6 +274,12 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     clearOpenRouterKeyInputDom: () => openRouterCard.clearKeyInputDom(),
     focusOpenRouterKeyInput: () => openRouterCard.focusKeyInput(),
     closeOpenRouterTray: () => openRouterCard.closeTray(),
+    clearCustomEndpointKeyInputDom: () => customEndpointsCard.clearDraftKeyInputDom(),
+    hydrateCustomEndpoints: (state) => {
+      const endpoints = state.snapshot?.config.providers.custom_endpoints ?? [];
+      customEndpointsCard.hydrateEnabledEndpoints(endpoints);
+    },
+    handleCustomEndpointsEscape: () => customEndpointsCard.handleEscape(),
     destroy: () => {
       antigravityCard.destroy();
       geminiChipStrip.destroy();
@@ -258,6 +289,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       openRouterCard.destroy();
       openCodeGoCard.destroy();
       ollamaLocalCard.destroy();
+      customEndpointsCard.destroy();
     },
   };
 }

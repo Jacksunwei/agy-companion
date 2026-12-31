@@ -11,9 +11,9 @@ use companion_core::ollama_quota::OllamaQuotaStore;
 #[cfg(feature = "sqlite")]
 use companion_core::openrouter_quota::OpenRouterQuotaStore;
 use companion_core::{
-    ApiKey, AuthStore, Config, CoreError, GeminiCredentials, OllamaCredentials,
-    OpenRouterCredentials, SecretString, SessionUsage, UsageRange, UsageSummary, WakeDetector,
-    validate_openrouter_api_key, validate_trimmed_ascii_field, validate_upstream_url,
+    ApiKey, AuthStore, Config, CoreError, CustomEndpointsCredentials, GeminiCredentials,
+    OllamaCredentials, OpenRouterCredentials, SecretString, SessionUsage, UsageRange, UsageSummary,
+    WakeDetector, validate_openrouter_api_key, validate_trimmed_ascii_field, validate_upstream_url,
 };
 use companion_providers::{
     CodexAuth, CodexProvider, DEFAULT_LOCAL_OLLAMA_CATALOG_TTL,
@@ -208,12 +208,13 @@ impl CompanionUiServer {
     ) -> Result<SettingsSnapshot, String> {
         let loaded = self.load_config_and_auth_blocking().await?;
         Ok(self
-            .build_snapshot_with_session(
+            .build_snapshot_with_session_full(
                 &loaded.cfg,
                 loaded.gemini_creds.as_ref(),
                 Some(&loaded.codex_auth),
                 loaded.ollama_creds.as_ref(),
                 loaded.openrouter_creds.as_ref(),
+                loaded.custom_endpoints_creds.as_ref(),
                 None,
                 conversation_id,
             )
@@ -309,6 +310,9 @@ impl CompanionUiServer {
                 } else {
                     None
                 };
+                let custom_endpoints_creds = auth_store
+                    .load_custom_endpoints_credentials()
+                    .map_err(|err| err.to_string())?;
 
                 let prev_gemini_for_rollback: Option<Option<GeminiCredentials>> = if gemini_key_op
                     .is_some()
@@ -446,6 +450,7 @@ impl CompanionUiServer {
                         codex_auth,
                         ollama_creds,
                         openrouter_creds,
+                        custom_endpoints_creds,
                     },
                     ollama_endpoint_changed,
                     openrouter_endpoint_changed,
@@ -482,12 +487,13 @@ impl CompanionUiServer {
                 .unwrap_or_else(|e| e.into_inner()) = None;
         }
         Ok(self
-            .build_snapshot_with_session(
+            .build_snapshot_with_session_full(
                 &loaded.cfg,
                 loaded.gemini_creds.as_ref(),
                 Some(&loaded.codex_auth),
                 loaded.ollama_creds.as_ref(),
                 loaded.openrouter_creds.as_ref(),
+                loaded.custom_endpoints_creds.as_ref(),
                 None,
                 conversation_id,
             )
@@ -504,6 +510,7 @@ impl CompanionUiServer {
             codex_auth: _codex_creds,
             ollama_creds,
             openrouter_creds,
+            custom_endpoints_creds: _,
         } = self.load_config_and_auth_blocking().await?;
 
         match provider {
@@ -1110,6 +1117,7 @@ impl CompanionUiServer {
             codex_auth: LoadedCodexAuth,
             ollama_creds: Option<OllamaCredentials>,
             openrouter_creds: Option<OpenRouterCredentials>,
+            custom_endpoints_creds: Option<CustomEndpointsCredentials>,
             status: companion_core::integration::IntegrationStatus,
         }
         let outcome = tokio::task::spawn_blocking(
@@ -1121,6 +1129,7 @@ impl CompanionUiServer {
                 let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
                 let ollama_creds = auth_store.load_ollama()?;
                 let openrouter_creds = auth_store.load_openrouter()?;
+                let custom_endpoints_creds = auth_store.load_custom_endpoints_credentials()?;
                 let status = if enabled {
                     companion_core::integration::enable_and_persist_with_hybrid_active(
                         &config_path,
@@ -1141,6 +1150,7 @@ impl CompanionUiServer {
                     codex_auth,
                     ollama_creds,
                     openrouter_creds,
+                    custom_endpoints_creds,
                     status,
                 })
             },
@@ -1156,15 +1166,17 @@ impl CompanionUiServer {
             codex_auth,
             ollama_creds,
             openrouter_creds,
+            custom_endpoints_creds,
             status,
         } = outcome.map_err(|err| err.to_string())?;
         Ok(self
-            .build_snapshot_with_session(
+            .build_snapshot_with_session_full(
                 &cfg,
                 gemini_creds.as_ref(),
                 Some(&codex_auth),
                 ollama_creds.as_ref(),
                 openrouter_creds.as_ref(),
+                custom_endpoints_creds.as_ref(),
                 Some(status),
                 conversation_id,
             )

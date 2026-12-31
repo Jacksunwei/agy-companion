@@ -19,9 +19,10 @@ use companion_core::openrouter_quota::OpenRouterQuotaStore;
 use companion_core::protocol::PROTOCOL_VERSION;
 use companion_core::{
     AuthStore, CloudCodeStatus, CodexCredentials, CodexRateLimitsSnapshot, Config, CoreError,
-    FileAuthStore, GeminiCredentials, HostPlatform, OllamaBalanceSnapshot, OllamaCredentials,
-    OpenRouterCredentials, ProxyHealthSummary, SecretString, StatsSnapshot,
-    curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
+    CustomEndpointsCredentials, FileAuthStore, GeminiCredentials, HostPlatform,
+    OllamaBalanceSnapshot, OllamaCredentials, OpenRouterCredentials, ProxyHealthSummary,
+    SecretString, StatsSnapshot, curated_codex_model_presets, curated_model_presets,
+    curated_ollama_model_presets,
 };
 #[cfg(feature = "sqlite")]
 use companion_core::{
@@ -40,7 +41,7 @@ use crate::swr_quota::{
 };
 use crate::types::{
     AccountPlanStatus, HostSurface, OllamaBalanceStatus, OpenRouterKeyStatusSnapshot,
-    SettingsSnapshot, UiError, UiServerOptions,
+    SettingsSnapshot, UiError, UiServerOptions, builtin_custom_endpoint_preset_dtos,
 };
 use crate::ui_resource::{EMBEDDED_UI_HTML, load_ui_html_override, resolve_ui_html_override_path};
 
@@ -78,6 +79,7 @@ pub(crate) struct LoadedConfigAndAuth {
     pub(crate) codex_auth: LoadedCodexAuth,
     pub(crate) ollama_creds: Option<OllamaCredentials>,
     pub(crate) openrouter_creds: Option<OpenRouterCredentials>,
+    pub(crate) custom_endpoints_creds: Option<CustomEndpointsCredentials>,
 }
 
 pub(crate) struct OpenRouterCatalogSlot {
@@ -239,12 +241,14 @@ impl CompanionUiServer {
             let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
             let ollama_creds = auth_store.load_ollama()?;
             let openrouter_creds = auth_store.load_openrouter()?;
+            let custom_endpoints_creds = auth_store.load_custom_endpoints_credentials()?;
             Ok::<_, CoreError>(LoadedConfigAndAuth {
                 cfg,
                 gemini_creds,
                 codex_auth,
                 ollama_creds,
                 openrouter_creds,
+                custom_endpoints_creds,
             })
         })
         .await
@@ -740,6 +744,7 @@ impl CompanionUiServer {
         Some(out)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn build_snapshot_with_session(
         &self,
@@ -748,6 +753,31 @@ impl CompanionUiServer {
         codex_auth: Option<&LoadedCodexAuth>,
         ollama_creds: Option<&OllamaCredentials>,
         openrouter_creds: Option<&OpenRouterCredentials>,
+        integration_override: Option<IntegrationStatus>,
+        conversation_id: Option<&str>,
+    ) -> SettingsSnapshot {
+        self.build_snapshot_with_session_full(
+            cfg,
+            gemini_creds,
+            codex_auth,
+            ollama_creds,
+            openrouter_creds,
+            None,
+            integration_override,
+            conversation_id,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn build_snapshot_with_session_full(
+        &self,
+        cfg: &Config,
+        gemini_creds: Option<&GeminiCredentials>,
+        codex_auth: Option<&LoadedCodexAuth>,
+        ollama_creds: Option<&OllamaCredentials>,
+        openrouter_creds: Option<&OpenRouterCredentials>,
+        custom_endpoints_creds: Option<&CustomEndpointsCredentials>,
         integration_override: Option<IntegrationStatus>,
         conversation_id: Option<&str>,
     ) -> SettingsSnapshot {
@@ -846,11 +876,12 @@ impl CompanionUiServer {
             (ocgo_snap.usage.is_some() || ocgo_snap.last_failed).then_some(ocgo_snap);
 
         SettingsSnapshot {
-            config: cfg.redacted_with_all_auth(
+            config: cfg.redacted_with_all_auth_and_custom(
                 gemini_creds,
                 codex_creds,
                 ollama_creds,
                 openrouter_creds,
+                custom_endpoints_creds,
             ),
             binary_version,
             proxy,
@@ -862,6 +893,7 @@ impl CompanionUiServer {
             supported_models: curated_model_presets(),
             supported_codex_models: curated_codex_model_presets(),
             supported_ollama_models: curated_ollama_model_presets(),
+            custom_endpoint_presets: builtin_custom_endpoint_preset_dtos(),
             codex_login_pending,
             reopen_pending: false,
             codex_usage_limits,

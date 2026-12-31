@@ -10,8 +10,8 @@ use axum::routing::{get, post};
 use companion_core::{AuthStore, Config, HostPlatform, InstallChannel, UsageRange};
 use companion_providers::{CodexAuthManager, LocalOllamaCatalogCache};
 use companion_ui::types::{
-    GetOllamaLocalModelsArgs, GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, HostSurface,
-    OpenRouterMetadataCache,
+    DiscoverCustomModelsArgs, GetOllamaLocalModelsArgs, GetOpenRouterKeyArgs,
+    GetOpenRouterModelsArgs, HostSurface, OpenRouterMetadataCache, TestCustomEndpointArgs,
 };
 use companion_ui::{
     CompanionUiServer, GetUsageArgs, SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs,
@@ -38,8 +38,9 @@ pub use auth::{
     bind_and_spawn_standalone_ui,
 };
 use auth::{
-    BrowserAuthState, CompleteCodexLoginHttpArgs, ConversationIdHttpArgs, GetSettingsHttpArgs,
-    GetUpdateStatusHttpArgs, SetLauncherHttpArgs, bind_loopback_ui_listener, exchange_handler,
+    BrowserAuthState, CompleteCodexLoginHttpArgs, ConversationIdHttpArgs,
+    DeleteCustomEndpointHttpArgs, GetSettingsHttpArgs, GetUpdateStatusHttpArgs,
+    SaveCustomEndpointHttpArgs, SetLauncherHttpArgs, bind_loopback_ui_listener, exchange_handler,
     index_handler, parse_optional_json, parse_required_json, parse_save_settings_http_args,
     refresh_token_handler, reject_non_empty_json, track_api_in_flight, ui_poll_trigger,
 };
@@ -183,6 +184,7 @@ fn save_settings_affects_catalog(settings: &SaveSettingsArgs) -> bool {
                 || p.openrouter.as_ref().is_some_and(|o| {
                     o.api_key.is_some() || o.base_url.is_some() || o.enabled_models.is_some()
                 })
+                || p.custom_endpoints.is_some()
         })
 }
 
@@ -472,6 +474,97 @@ async fn test_opencode_go_handler(
     }
     match state.ui.test_opencode_go().await {
         Ok(payload) => api_ok(&payload),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn save_custom_endpoint_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: SaveCustomEndpointHttpArgs = match parse_required_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
+    };
+    let (conversation_id, save_args) = args.into_parts();
+    match state
+        .ui
+        .save_custom_endpoint(save_args, conversation_id.as_deref())
+        .await
+    {
+        Ok(snapshot) => {
+            let mut overlaid =
+                apply_sidecar_overlays(&state, snapshot, conversation_id.as_deref()).await;
+            try_force_refresh_ls_catalog(&state, &mut overlaid).await;
+            api_ok(&overlaid)
+        }
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn delete_custom_endpoint_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: DeleteCustomEndpointHttpArgs = match parse_required_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
+    };
+    match state
+        .ui
+        .delete_custom_endpoint(&args.id, args.conversation_id.as_deref())
+        .await
+    {
+        Ok(snapshot) => {
+            let mut overlaid =
+                apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
+            try_force_refresh_ls_catalog(&state, &mut overlaid).await;
+            api_ok(&overlaid)
+        }
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn discover_custom_models_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: DiscoverCustomModelsArgs = match parse_required_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
+    };
+    match state.ui.discover_custom_models(args).await {
+        Ok(result) => api_ok(&result),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn test_custom_endpoint_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: TestCustomEndpointArgs = match parse_required_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
+    };
+    match state.ui.test_custom_endpoint(args).await {
+        Ok(result) => api_ok(&result),
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
     }
 }
@@ -932,6 +1025,22 @@ pub(super) fn build_sidecar_ui_router_inner(
         .route("/_api/get_opencode_go", post(get_opencode_go_handler))
         .route("/_api/save_opencode_go", post(save_opencode_go_handler))
         .route("/_api/test_opencode_go", post(test_opencode_go_handler))
+        .route(
+            "/_api/save_custom_endpoint",
+            post(save_custom_endpoint_handler),
+        )
+        .route(
+            "/_api/delete_custom_endpoint",
+            post(delete_custom_endpoint_handler),
+        )
+        .route(
+            "/_api/discover_custom_models",
+            post(discover_custom_models_handler),
+        )
+        .route(
+            "/_api/test_custom_endpoint",
+            post(test_custom_endpoint_handler),
+        )
         .route("/_api/start_codex_login", post(start_codex_login_handler))
         .route("/_api/cancel_codex_login", post(cancel_codex_login_handler))
         .route(

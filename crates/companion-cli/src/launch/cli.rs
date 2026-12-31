@@ -450,7 +450,7 @@ const ANSI_BOLD_CYAN: &str = "\x1b[1;36m";
 pub(crate) fn configured_provider_names(
     config_path: &Path,
     config: &Config,
-) -> Option<Vec<&'static str>> {
+) -> Option<Vec<String>> {
     let auth_store = FileAuthStore::for_config_path(config_path).ok()?;
     let gemini_creds = auth_store.load_gemini().ok().flatten();
     let codex_creds = auth_store.load_codex().ok().flatten();
@@ -465,24 +465,37 @@ pub(crate) fn configured_provider_names(
         openrouter_creds.as_ref(),
     );
     let providers = &redacted.providers;
-    let mut names = Vec::with_capacity(6);
+    let mut names = Vec::with_capacity(6 + providers.custom_endpoints.len());
     if providers.gemini.api_key_configured {
-        names.push("Gemini");
+        names.push("Gemini".to_string());
     }
     if providers.codex.authenticated {
-        names.push("Codex");
+        names.push("Codex".to_string());
     }
     if providers.ollama.api_key_configured {
-        names.push("Ollama");
+        names.push("Ollama".to_string());
     }
     if providers.openrouter.api_key_configured {
-        names.push("OpenRouter");
+        names.push("OpenRouter".to_string());
     }
     if opencode_go_configured {
-        names.push("OpenCode Go");
+        names.push("OpenCode Go".to_string());
     }
     if providers.ollama_local.enabled && !providers.ollama_local.enabled_models.is_empty() {
-        names.push("Ollama Local");
+        names.push("Ollama Local".to_string());
+    }
+    for endpoint in &providers.custom_endpoints {
+        if endpoint.enabled {
+            let trimmed = endpoint.name.trim();
+            let label = if trimmed.is_empty() {
+                "Custom".to_string()
+            } else {
+                trimmed.to_string()
+            };
+            if !names.iter().any(|existing| existing == &label) {
+                names.push(label);
+            }
+        }
     }
     Some(names)
 }
@@ -828,10 +841,13 @@ pub(crate) fn run_launch_cli_inner<W: Write, E: Write>(
     let provider_names = configured_provider_names(&config_path, &config);
     if class == AgyArgClass::Watch(WatchClientKind::CliHub) {
         let use_color = crate::install::OutputStyle::detect(std::io::stderr().is_terminal()).color;
+        let provider_refs: Option<Vec<&str>> = provider_names
+            .as_ref()
+            .map(|names| names.iter().map(String::as_str).collect());
         let banner = format_hub_startup_banner(
             env!("CARGO_PKG_VERSION"),
             port,
-            provider_names.as_deref(),
+            provider_refs.as_deref(),
             use_color,
         );
         let _ = write!(err_out, "{banner}");
