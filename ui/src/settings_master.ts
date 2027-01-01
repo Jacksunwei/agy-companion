@@ -8,6 +8,7 @@ import {
 } from "./catalogs.ts";
 import { formatCodexPlanLabel } from "./codex_settings.ts";
 import { MAX_CUSTOM_ENDPOINTS } from "./custom_endpoints_decoders.ts";
+import { buildDeepSeekMasterQuotaItems } from "./deepseek_balance.ts";
 import {
   createIcon,
   el,
@@ -773,11 +774,19 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
     if (deepseekEp) {
       if (deepseekEp.enabled) {
         updateRowMeta(deepseekRow, "ok", formatModelCount(deepseekEp.enabled_models.length));
+        updateRowQuotaItems(
+          deepseekRow,
+          sidecarHealthy
+            ? buildDeepSeekMasterQuotaItems(snap?.deepseek_balance, deepseekEp.id)
+            : [],
+        );
       } else {
         updateRowMeta(deepseekRow, "muted", "Disabled");
+        updateRowQuotaItems(deepseekRow, []);
       }
     } else {
       updateRowMeta(deepseekRow, "muted", "Not set");
+      updateRowQuotaItems(deepseekRow, []);
     }
 
     // 3. Custom Endpoints (exclude only the single promoted DeepSeek endpoint so a second key stays accessible)

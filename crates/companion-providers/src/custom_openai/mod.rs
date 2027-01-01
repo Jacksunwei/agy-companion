@@ -1,3 +1,4 @@
+pub mod deepseek_balance;
 pub mod discovery;
 pub mod url;
 
@@ -27,6 +28,11 @@ use crate::{
     ProviderError,
 };
 
+pub use deepseek_balance::{
+    DEFAULT_DEEPSEEK_BALANCE_TIMEOUT, DeepSeekBalanceSnapshot, DeepSeekCurrencyBalance,
+    MAX_DEEPSEEK_BALANCE_BODY_BYTES, deepseek_balance_url, fetch_deepseek_balance,
+    fetch_deepseek_balance_from_url, is_deepseek_balance_auth_error, is_deepseek_official_host,
+};
 pub use discovery::{
     CustomEndpointTestOutcome, CustomModelsDiscoveryOutcome, DEFAULT_CUSTOM_DISCOVERY_TIMEOUT,
     DiscoveredCustomModel, MAX_CUSTOM_DISCOVERY_BODY_BYTES, MAX_DISCOVERED_CUSTOM_MODELS,

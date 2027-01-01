@@ -149,6 +149,7 @@ async fn apply_sidecar_overlays(
     let mut snapshot = apply_ls_telemetry_overlay(state, snapshot, conversation_id).await;
     snapshot.host_surface = state.host_surface;
     state.ui.schedule_ollama_balance_refresh(&mut snapshot);
+    state.ui.schedule_deepseek_balance_refresh(&mut snapshot);
     // DB-backed totals, attached whatever the LS collector state is: the value comes from
     // `usage.db` alone, so an inactive or unauthenticated LS must not blank it. Unscoped
     // requests resolve the proxy's `active_conversation_id` when LS telemetry is inactive,

@@ -50,6 +50,9 @@ import type {
   AntigravitySubscription,
   AntigravitySubscriptionState,
   CodingFilterReason,
+  DeepSeekBalanceSnapshot,
+  DeepSeekBalanceStatus,
+  DeepSeekCurrencyBalance,
   GetOpenRouterKeyResult,
   GetOpenRouterModelsResult,
   HostPlatform,
@@ -868,6 +871,76 @@ export function parseAntigravitySubscription(raw: unknown): AntigravitySubscript
   return groups.length > 0 ? { tier_name: tierName, email, groups } : null;
 }
 
+function parseDeepSeekCurrencyBalance(raw: unknown): DeepSeekCurrencyBalance | null {
+  if (!isRecord(raw)) return null;
+  const currency = asNonEmptyString(raw.currency);
+  const totalBalance = asFiniteNumber(raw.total_balance);
+  const grantedBalance = asFiniteNumber(raw.granted_balance);
+  const toppedUpBalance = asFiniteNumber(raw.topped_up_balance);
+  if (
+    !currency ||
+    totalBalance === null ||
+    totalBalance < 0 ||
+    grantedBalance === null ||
+    grantedBalance < 0 ||
+    toppedUpBalance === null ||
+    toppedUpBalance < 0
+  ) {
+    return null;
+  }
+  return {
+    currency: currency.toUpperCase(),
+    total_balance: totalBalance,
+    granted_balance: grantedBalance,
+    topped_up_balance: toppedUpBalance,
+  };
+}
+
+function parseDeepSeekBalanceSnapshot(raw: unknown): DeepSeekBalanceSnapshot | null {
+  if (!isRecord(raw)) return null;
+  const endpointId = asNonEmptyString(raw.endpoint_id);
+  const isAvailable = asBoolean(raw.is_available);
+  const fetchedAtMs = asFiniteNumber(raw.fetched_at_ms);
+  if (!endpointId || isAvailable === null || fetchedAtMs === null || fetchedAtMs < 0) {
+    return null;
+  }
+  const balanceInfos: DeepSeekCurrencyBalance[] = [];
+  if (Array.isArray(raw.balance_infos)) {
+    for (const item of raw.balance_infos) {
+      const parsed = parseDeepSeekCurrencyBalance(item);
+      if (parsed) balanceInfos.push(parsed);
+    }
+  }
+  return {
+    endpoint_id: endpointId,
+    is_available: isAvailable,
+    balance_infos: balanceInfos,
+    fetched_at_ms: Math.trunc(fetchedAtMs),
+  };
+}
+
+export function parseDeepSeekBalanceStatus(raw: unknown): DeepSeekBalanceStatus | null {
+  if (!isRecord(raw)) return null;
+  const snapshot =
+    raw.snapshot !== undefined && raw.snapshot !== null
+      ? parseDeepSeekBalanceSnapshot(raw.snapshot)
+      : null;
+  const lastError = asNonEmptyString(raw.last_error);
+  const fetchedAtMs = lenientOptionalNumber(raw.fetched_at_ms);
+  const lastAttemptAtMs = lenientOptionalNumber(raw.last_attempt_at_ms);
+  const refreshing = asBoolean(raw.refreshing) ?? false;
+  if (!snapshot && !lastError && !refreshing) {
+    return null;
+  }
+  return {
+    snapshot,
+    last_error: lastError,
+    fetched_at_ms: fetchedAtMs,
+    last_attempt_at_ms: lastAttemptAtMs,
+    refreshing,
+  };
+}
+
 export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
   if (!isRecord(raw)) return null;
   const config = parseRedactedConfig(raw.config);
@@ -947,6 +1020,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
       ? parseOpenRouterKeyStatusSnapshot(raw.openrouter_key_status)
       : null,
     opencode_go_usage: parseOpenCodeGoUsageSnapshot(raw.opencode_go_usage),
+    deepseek_balance: parseDeepSeekBalanceStatus(raw.deepseek_balance),
     antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
     antigravity_subscription_state: asAntigravitySubscriptionState(raw.antigravity_subscription_state),
     platform,

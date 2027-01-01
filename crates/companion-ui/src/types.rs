@@ -22,8 +22,8 @@ use companion_core::{
 #[cfg(not(test))]
 use companion_providers::DEFAULT_PROBE_TIMEOUT;
 use companion_providers::{
-    CodexAuthManager, DiscoveredCustomModel, LocalOllamaCatalogCache, LsQuotaBucket,
-    LsUserQuotaSummary, LsUserStatus, OpenRouterKeyInfo, OpenRouterModelInfo,
+    CodexAuthManager, DeepSeekBalanceSnapshot, DiscoveredCustomModel, LocalOllamaCatalogCache,
+    LsQuotaBucket, LsUserQuotaSummary, LsUserStatus, OpenRouterKeyInfo, OpenRouterModelInfo,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -109,6 +109,8 @@ pub struct UiServerOptions {
     pub(crate) trust_loopback_codex_quota_fixture: bool,
     #[cfg(test)]
     pub(crate) agy_summaries_cache_ttl_override: Option<Duration>,
+    #[cfg(test)]
+    pub(crate) deepseek_balance_url_override: Option<String>,
 }
 
 impl fmt::Debug for UiServerOptions {
@@ -179,6 +181,8 @@ impl Default for UiServerOptions {
             trust_loopback_codex_quota_fixture: false,
             #[cfg(test)]
             agy_summaries_cache_ttl_override: None,
+            #[cfg(test)]
+            deepseek_balance_url_override: None,
         }
     }
 }
@@ -346,6 +350,20 @@ impl OllamaBalanceStatus {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeepSeekBalanceStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<DeepSeekBalanceSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at_ms: Option<u64>,
+    #[serde(default)]
+    pub refreshing: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenRouterKeyStatusSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -494,6 +512,8 @@ pub struct SettingsSnapshot {
     pub openrouter_key_status: Option<OpenRouterKeyStatusSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_go_usage: Option<companion_providers::OpenCodeGoUsageSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deepseek_balance: Option<DeepSeekBalanceStatus>,
     #[serde(default)]
     pub platform: HostPlatform,
     #[serde(default, skip_serializing_if = "HostSurface::is_desktop_sidecar")]

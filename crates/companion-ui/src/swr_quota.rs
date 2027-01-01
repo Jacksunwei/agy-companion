@@ -145,6 +145,13 @@ impl<T> SwrQuotaSlot<T> {
         state.generation
     }
 
+    /// Resets the poll cooldown for the current binding so the next refresh runs immediately,
+    /// preserving any last-known value while revalidating (SWR).
+    pub(crate) fn reset_cooldown(&self) {
+        let mut state = self.lock_state();
+        state.next_allowed_poll_at_ms = 0;
+    }
+
     /// Clears all L1 state, aborts any in-flight refresh, and bumps `generation`.
     pub(crate) fn invalidate_and_clear(&self) -> u64 {
         let mut state = self.lock_state();

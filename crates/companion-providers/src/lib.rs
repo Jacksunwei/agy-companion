@@ -75,9 +75,12 @@ pub use codex::translate::{
 };
 pub use custom_openai::{
     CustomEndpointTestOutcome, CustomModelsDiscoveryOutcome, CustomOpenAiDialect,
-    CustomOpenAiProvider, DEFAULT_CUSTOM_DISCOVERY_TIMEOUT, DiscoveredCustomModel,
-    MAX_CUSTOM_DISCOVERY_BODY_BYTES, MAX_DISCOVERED_CUSTOM_MODELS, custom_endpoint_models_list,
-    discover_custom_endpoint_models, normalize_custom_openai_base_url,
+    CustomOpenAiProvider, DEFAULT_CUSTOM_DISCOVERY_TIMEOUT, DEFAULT_DEEPSEEK_BALANCE_TIMEOUT,
+    DeepSeekBalanceSnapshot, DeepSeekCurrencyBalance, DiscoveredCustomModel,
+    MAX_CUSTOM_DISCOVERY_BODY_BYTES, MAX_DEEPSEEK_BALANCE_BODY_BYTES, MAX_DISCOVERED_CUSTOM_MODELS,
+    custom_endpoint_models_list, deepseek_balance_url, discover_custom_endpoint_models,
+    fetch_deepseek_balance, fetch_deepseek_balance_from_url, is_deepseek_balance_auth_error,
+    is_deepseek_official_host, normalize_custom_openai_base_url,
     normalize_custom_openai_base_url_str, test_custom_endpoint_connection,
 };
 pub use gemini::{

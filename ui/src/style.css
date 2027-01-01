@@ -4702,6 +4702,10 @@ details.adv-details.is-detail-flat > .adv-body {
   display: none;
 }
 
+.ds-balance-grid + .ds-balance-grid {
+  margin-top: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tab-panel > section.card,
   .icon-tab,

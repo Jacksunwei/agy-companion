@@ -171,7 +171,7 @@ Many OpenAI-compatible gateways serve under non-`/v1` base paths. `crates/compan
 
 ### 6.3 Sidecar API, CLI & Aux Panel UI
 
-- **Sidecar `/_api/*`:** `save_custom_endpoint`, `delete_custom_endpoint`, `discover_custom_models`, and `test_custom_endpoint` (each protected by `X-Sidecar-Token`, `application/json`, `64 KiB` cap, `#[serde(deny_unknown_fields)]`, `config_write_lock`, and `try_force_refresh_ls_catalog`). `SettingsSnapshot` includes `custom_endpoint_presets` and `providers.custom_endpoints`.
+- **Sidecar `/_api/*`:** `save_custom_endpoint`, `delete_custom_endpoint`, `discover_custom_models`, and `test_custom_endpoint` (each protected by `X-Sidecar-Token`, `application/json`, `64 KiB` cap, `#[serde(deny_unknown_fields)]`, `config_write_lock`, and `try_force_refresh_ls_catalog`). `SettingsSnapshot` includes `custom_endpoint_presets`, `providers.custom_endpoints`, and optional `deepseek_balance` (SWR-cached `GET https://<host>/user/balance`, strictly gated to the single promoted official `deepseek.com` / `*.deepseek.com` endpoint when enabled with a stored key; clears immediately on delete, disable, key clear, or host change off `deepseek.com`; force-refreshed on `save_custom_endpoint` / `test_custom_endpoint`).
 - **CLI:**
   - `agy-companion models --json` emits `custom--<id>--<escaped>` entries with `<display_name_or_id> (<endpoint.name>)` labels.
   - `agy-companion doctor` validates `auth/custom-<endpoint_id>.json` (`0600`, non-symlink, valid JSON), warns if an enabled remote `https://` endpoint lacks a key while passing keyless loopback endpoints, and counts enabled custom endpoints in `any_provider_configured`.

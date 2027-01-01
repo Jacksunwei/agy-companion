@@ -26,6 +26,7 @@ use crate::*;
 
 mod codex;
 mod custom_endpoints;
+mod deepseek_balance;
 mod ollama;
 mod ollama_local;
 mod openrouter;
@@ -61,6 +62,8 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
         trust_loopback_codex_quota_fixture: false,
         #[cfg(test)]
         agy_summaries_cache_ttl_override: None,
+        #[cfg(test)]
+        deepseek_balance_url_override: None,
     }
 }
 
