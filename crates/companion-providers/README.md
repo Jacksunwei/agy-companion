@@ -52,5 +52,6 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/custom_openai/url.rs` | `normalize_custom_openai_base_url` (empty→`/v1`, preserves `/v3`/`/v4`/custom prefixes, S3/no-proxy) |
 | `src/custom_openai/discovery.rs` | `discover_custom_endpoint_models`, non-chat filter, `test_custom_endpoint_connection` (C1 sanitized) |
 | `src/custom_openai/tests.rs` | Unit & wiremock tests for URL norm, `/models` discovery, `404` fallback, and DeepSeek tool-call echo |
+| `src/deepseek/` | Official `deepseek.com` host guard (`mod.rs`), `GET /user/balance` fetcher/DTOs (`balance.rs`), and tests (`tests.rs`) |
 | `src/anthropic_messages/tests.rs` | Tests: `ThinkingIntent` matrix, `clamp_anthropic_tool_choice`, caching |
 | `src/probe_client.rs` | Pooled `LoopbackProxyClient` with `.no_proxy()`, `64 KiB` body cap, and `/health` / `/api/stats` evaluation |
