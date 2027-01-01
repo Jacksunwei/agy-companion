@@ -52,10 +52,11 @@ export function isDeepSeekOfficialHost(baseUrl: string): boolean {
 export function findPromotedDeepSeekEndpoint(
   endpoints: ReadonlyArray<RedactedCustomEndpointConfig>,
 ): RedactedCustomEndpointConfig | null {
+  const official = endpoints.filter((ep) => isDeepSeekOfficialHost(ep.base_url));
   return (
-    endpoints.find((ep) => ep.id === "deepseek") ??
-    endpoints.find((ep) => ep.preset === "deepseek") ??
-    endpoints.find((ep) => isDeepSeekOfficialHost(ep.base_url)) ??
+    official.find((ep) => ep.id === "deepseek") ??
+    official.find((ep) => ep.preset === "deepseek") ??
+    official[0] ??
     null
   );
 }

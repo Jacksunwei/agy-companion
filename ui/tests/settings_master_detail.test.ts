@@ -218,6 +218,37 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(master.querySelector('[data-settings-row="custom:my-ds"]'), null);
     assert.ok(master.querySelector('[data-settings-row="custom:my-ds-alt"]'));
 
+    // Non-official base_url with id/preset "deepseek" must NOT be promoted (official deepseek.com host is decisive)
+    const spoofedHostSnap: SettingsSnapshot = {
+      ...snap,
+      config: {
+        ...snap.config,
+        providers: {
+          ...snap.config.providers,
+          custom_endpoints: [
+            {
+              id: "deepseek",
+              name: "My DeepSeek Proxy",
+              base_url: "https://gateway.example.com/v1",
+              enabled: true,
+              preset: "deepseek",
+              enabled_models: ["deepseek-chat"],
+              manual_models: [],
+              timeout_secs: 600,
+              api_key_configured: true,
+              api_key_hint: "sk-...3333",
+            },
+          ],
+        },
+      },
+    };
+    view.update(makeState({ snapshot: spoofedHostSnap }));
+    assert.equal(
+      master.querySelector('[data-settings-row="deepseek"] .row-status-meta')?.textContent,
+      "Not set",
+    );
+    assert.ok(master.querySelector('[data-settings-row="custom:deepseek"]'));
+
     // Unconfigured DeepSeek shows "Not set", clicking opens pre-filled Add form, Cancel pops back to Master
     const withoutDeepSeek: SettingsSnapshot = {
       ...snap,
