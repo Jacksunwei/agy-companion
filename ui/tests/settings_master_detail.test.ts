@@ -141,12 +141,12 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(master.hidden, false);
     assert.equal(view.getActiveRoute().kind, "master");
 
-    // Verify exact 5-section grouping & order: Antigravity -> Subscriptions -> API Keys -> Custom Endpoints -> General & Advanced
+    // Verify exact 5-section grouping & order: Antigravity -> Subscriptions -> Pay-as-you-go -> Custom Endpoints -> General & Advanced
     const kickers = master.querySelectorAll("h2.sec-kicker").map((h) => h.textContent);
     assert.deepEqual(kickers, [
       "Antigravity",
       "Subscriptions",
-      "API Keys",
+      "Pay-as-you-go",
       "Custom Endpoints",
       "General & Advanced",
     ]);
@@ -158,7 +158,7 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     };
     assert.deepEqual(sectionRows("Antigravity"), ["antigravity"]);
     assert.deepEqual(sectionRows("Subscriptions"), ["codex", "opencode-go", "ollama"]);
-    assert.deepEqual(sectionRows("API Keys"), ["gemini", "openrouter", "deepseek"]);
+    assert.deepEqual(sectionRows("Pay-as-you-go"), ["gemini", "openrouter", "deepseek"]);
     assert.deepEqual(sectionRows("Custom Endpoints"), ["custom-add"]);
     assert.deepEqual(sectionRows("General & Advanced"), ["auto-check-updates", "advanced"]);
 
@@ -171,6 +171,51 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     const dsRow = master.querySelector('[data-settings-row="deepseek"]')!;
     assert.equal(dsRow.querySelector(".row-status-meta")?.textContent, "1 model");
     assert.equal(dsRow.textContent.includes("Loopback"), false);
+
+    // Auto-migration: custom endpoint with preset: null & custom id on api.deepseek.com promotes to Pay-as-you-go -> DeepSeek,
+    // and when a second deepseek.com endpoint exists, only the promoted one is excluded from Custom Endpoints.
+    const migratedSnap: SettingsSnapshot = {
+      ...snap,
+      config: {
+        ...snap.config,
+        providers: {
+          ...snap.config.providers,
+          custom_endpoints: [
+            {
+              id: "my-ds",
+              name: "My DeepSeek",
+              base_url: "https://api.deepseek.com/v1",
+              enabled: true,
+              preset: null,
+              enabled_models: ["deepseek-chat", "deepseek-reasoner"],
+              manual_models: [],
+              timeout_secs: 600,
+              api_key_configured: true,
+              api_key_hint: "sk-...1111",
+            },
+            {
+              id: "my-ds-alt",
+              name: "DeepSeek Backup",
+              base_url: "https://api.deepseek.com/v1",
+              enabled: true,
+              preset: null,
+              enabled_models: ["deepseek-chat"],
+              manual_models: [],
+              timeout_secs: 600,
+              api_key_configured: true,
+              api_key_hint: "sk-...2222",
+            },
+          ],
+        },
+      },
+    };
+    view.update(makeState({ snapshot: migratedSnap }));
+    assert.equal(
+      master.querySelector('[data-settings-row="deepseek"] .row-status-meta')?.textContent,
+      "2 models",
+    );
+    assert.equal(master.querySelector('[data-settings-row="custom:my-ds"]'), null);
+    assert.ok(master.querySelector('[data-settings-row="custom:my-ds-alt"]'));
 
     // Unconfigured DeepSeek shows "Not set", clicking opens pre-filled Add form, Cancel pops back to Master
     const withoutDeepSeek: SettingsSnapshot = {

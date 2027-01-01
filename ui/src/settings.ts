@@ -33,7 +33,6 @@ import {
 import {
   createSettingsMasterView,
   findPromotedDeepSeekEndpoint,
-  isPromotedDeepSeekEndpoint,
   type SettingsDetailRoute,
 } from "./settings_master.ts";
 import { isWriteInFlight } from "./state.ts";
@@ -399,7 +398,8 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     } else if (activeRoute.kind === "custom-add" && !state.customEndpointForm) {
       const newlyAdded = customEndpoints.find((e) => !knownCustomIdsOnAdd.has(e.id));
       if (newlyAdded) {
-        if (isPromotedDeepSeekEndpoint(newlyAdded)) {
+        const promoted = findPromotedDeepSeekEndpoint(customEndpoints);
+        if (promoted && promoted.id === newlyAdded.id) {
           deepseekWasConfigured = true;
           activeRoute = { kind: "deepseek" };
         } else {

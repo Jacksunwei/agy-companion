@@ -39,14 +39,24 @@ export type SettingsDetailRoute =
   | { kind: "custom-add" }
   | { kind: "advanced" };
 
-export function isPromotedDeepSeekEndpoint(ep: RedactedCustomEndpointConfig): boolean {
-  return ep.id === "deepseek" || ep.preset === "deepseek";
+export function isDeepSeekOfficialHost(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "deepseek.com" || host.endsWith(".deepseek.com");
+  } catch {
+    return false;
+  }
 }
 
 export function findPromotedDeepSeekEndpoint(
   endpoints: ReadonlyArray<RedactedCustomEndpointConfig>,
 ): RedactedCustomEndpointConfig | null {
-  return endpoints.find(isPromotedDeepSeekEndpoint) ?? null;
+  return (
+    endpoints.find((ep) => ep.id === "deepseek") ??
+    endpoints.find((ep) => ep.preset === "deepseek") ??
+    endpoints.find((ep) => isDeepSeekOfficialHost(ep.base_url)) ??
+    null
+  );
 }
 
 export interface SettingsMasterDeps {
@@ -417,9 +427,9 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   subGroup.append(codexRow.button, openCodeGoRow.button, ollamaRow.button);
   subSec.append(subGroup);
 
-  // 3. API Keys (Google AI Studio + OpenRouter + promoted DeepSeek)
+  // 3. Pay-as-you-go (Google AI Studio + OpenRouter + promoted DeepSeek)
   const apiKeysSec = el("section", "master-sec");
-  apiKeysSec.append(el("h2", "sec-kicker", "API Keys"));
+  apiKeysSec.append(el("h2", "sec-kicker", "Pay-as-you-go"));
   const apiKeysGroup = el("div", "list-group");
 
   const geminiRow = createProviderMasterRow("gemini", "Google AI Studio", "gemini", () => {
@@ -726,7 +736,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowQuotaItems(openCodeGoRow, []);
     }
 
-    // 2f. Promoted DeepSeek (under API Keys, backed by custom_endpoints DeepSeek preset)
+    // 2f. Promoted DeepSeek (under Pay-as-you-go, backed by custom_endpoints DeepSeek preset)
     const allCustomEndpoints = snap?.config.providers.custom_endpoints ?? [];
     const deepseekEp = findPromotedDeepSeekEndpoint(allCustomEndpoints);
     if (deepseekEp) {
@@ -739,8 +749,12 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowMeta(deepseekRow, "muted", "Not set");
     }
 
-    // 3. Custom Endpoints (exclude promoted DeepSeek so it is never shown twice)
-    const otherCustomEndpoints = allCustomEndpoints.filter((ep) => !isPromotedDeepSeekEndpoint(ep));
+    // 3. Custom Endpoints (exclude only the single promoted DeepSeek endpoint so a second key stays accessible)
+    const promotedId = deepseekEp?.id ?? null;
+    const otherCustomEndpoints =
+      promotedId !== null
+        ? allCustomEndpoints.filter((ep) => ep.id !== promotedId)
+        : allCustomEndpoints;
     updateCustomRows(otherCustomEndpoints, allCustomEndpoints.length < MAX_CUSTOM_ENDPOINTS);
     ceAddRow.disabled = !canCall || writeBusy;
 
