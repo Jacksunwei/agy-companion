@@ -4302,7 +4302,7 @@ legend.field-lbl {
   min-height: 50px;
 }
 
-.list-row + .list-row::before {
+.list-row:not([hidden]) ~ .list-row::before {
   content: "";
   position: absolute;
   top: 0;

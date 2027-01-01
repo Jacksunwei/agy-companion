@@ -32,6 +32,8 @@ import {
 } from "./provider_logos.ts";
 import {
   createSettingsMasterView,
+  findPromotedDeepSeekEndpoint,
+  isPromotedDeepSeekEndpoint,
   type SettingsDetailRoute,
 } from "./settings_master.ts";
 import { isWriteInFlight } from "./state.ts";
@@ -91,6 +93,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   let activeRoute: SettingsDetailRoute = { kind: "master" };
   let latestState: AppState | null = null;
   let knownCustomIdsOnAdd = new Set<string>();
+  let deepseekWasConfigured = false;
   let lastHeaderBrandSig = "";
 
   // Level 1: Master View
@@ -265,12 +268,15 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     }
 
     const kind = activeRoute.kind;
+    const allCustom = state?.snapshot?.config.providers.custom_endpoints ?? [];
+    const deepseekEp = kind === "deepseek" ? findPromotedDeepSeekEndpoint(allCustom) : null;
     const isSingleProvider =
       kind === "gemini" ||
       kind === "codex" ||
       kind === "openrouter" ||
       kind === "opencode-go" ||
-      kind === "custom";
+      kind === "custom" ||
+      (kind === "deepseek" && deepseekEp !== null);
     providerStack.classList.toggle("is-single-provider-detail", isSingleProvider);
 
     geminiKeySection.root.hidden = kind !== "gemini";
@@ -279,7 +285,8 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     ollamaLocalCard.root.hidden = kind !== "ollama";
     openRouterCard.root.hidden = kind !== "openrouter";
     openCodeGoCard.root.hidden = kind !== "opencode-go";
-    customEndpointsCard.root.hidden = kind !== "custom" && kind !== "custom-add";
+    customEndpointsCard.root.hidden =
+      kind !== "custom" && kind !== "custom-add" && kind !== "deepseek";
     advSection.root.hidden = kind !== "advanced";
 
     if (kind === "gemini") {
@@ -292,6 +299,13 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       setHeaderBrand("OpenRouter", "openrouter");
     } else if (kind === "opencode-go") {
       setHeaderBrand("OpenCode Go", "opencode-go");
+    } else if (kind === "deepseek") {
+      setHeaderBrand("DeepSeek", "deepseek");
+      if (deepseekEp) {
+        customEndpointsCard.setDetailFilter({ kind: "endpoint", id: deepseekEp.id });
+      } else {
+        customEndpointsCard.setDetailFilter({ kind: "form" });
+      }
     } else if (activeRoute.kind === "custom") {
       const targetId = activeRoute.id;
       const ep = state?.snapshot?.config.providers.custom_endpoints?.find(
@@ -319,6 +333,14 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       activeRoute = route;
       if (latestState && !latestState.customEndpointForm) {
         customEndpointsCard.actions.openAddForm(null);
+      }
+    } else if (route.kind === "deepseek") {
+      const existing = latestState?.snapshot?.config.providers.custom_endpoints ?? [];
+      const ep = findPromotedDeepSeekEndpoint(existing);
+      deepseekWasConfigured = ep !== null;
+      activeRoute = route;
+      if (!ep && latestState && !latestState.customEndpointForm) {
+        customEndpointsCard.actions.openAddForm("deepseek");
       }
     } else {
       activeRoute = route;
@@ -367,7 +389,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     const customEndpoints = snap?.config.providers.custom_endpoints ?? [];
     setLiveCustomEndpointsMeta(customEndpoints);
 
-    // Reconcile dynamic custom endpoint routes
+    // Reconcile dynamic custom endpoint & promoted DeepSeek routes
     if (activeRoute.kind === "custom") {
       const targetId = activeRoute.id;
       const stillExists = customEndpoints.some((e) => e.id === targetId);
@@ -376,7 +398,24 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       }
     } else if (activeRoute.kind === "custom-add" && !state.customEndpointForm) {
       const newlyAdded = customEndpoints.find((e) => !knownCustomIdsOnAdd.has(e.id));
-      activeRoute = newlyAdded ? { kind: "custom", id: newlyAdded.id } : { kind: "master" };
+      if (newlyAdded) {
+        if (isPromotedDeepSeekEndpoint(newlyAdded)) {
+          deepseekWasConfigured = true;
+          activeRoute = { kind: "deepseek" };
+        } else {
+          activeRoute = { kind: "custom", id: newlyAdded.id };
+        }
+      } else {
+        activeRoute = { kind: "master" };
+      }
+    } else if (activeRoute.kind === "deepseek") {
+      const deepseekEp = findPromotedDeepSeekEndpoint(customEndpoints);
+      if (deepseekEp) {
+        deepseekWasConfigured = true;
+      } else if (deepseekWasConfigured || !state.customEndpointForm) {
+        deepseekWasConfigured = false;
+        activeRoute = { kind: "master" };
+      }
     }
 
     const canCall = state.connected && !state.standalone;
@@ -461,7 +500,12 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       return true;
     }
     if (customEndpointsCard.handleEscape()) {
-      if (activeRoute.kind === "custom-add" && !latestState?.customEndpointForm) {
+      const customEndpoints = latestState?.snapshot?.config.providers.custom_endpoints ?? [];
+      if (
+        (activeRoute.kind === "custom-add" ||
+          (activeRoute.kind === "deepseek" && !findPromotedDeepSeekEndpoint(customEndpoints))) &&
+        !latestState?.customEndpointForm
+      ) {
         popToMaster();
       }
       return true;

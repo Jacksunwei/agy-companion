@@ -16,6 +16,7 @@ export type KnownProviderLogoId =
   | "ollama"
   | "openrouter"
   | "opencode-go"
+  | "deepseek"
   | "custom";
 
 export interface ProviderLogoOptions {

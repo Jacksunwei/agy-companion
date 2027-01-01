@@ -645,7 +645,7 @@ class TestUiSmoke(E2ETestCase):
             session.eval_app("document.querySelector('button[data-settings-back=\"true\"]')?.click();")
             session.wait_for(
                 """(() => {
-                  const row = document.querySelector('[data-settings-row="custom:deepseek"]');
+                  const row = document.querySelector('[data-settings-row="deepseek"]');
                   if (!row) return false;
                   row.click();
                   const card = document.querySelector('[data-custom-endpoint-id="deepseek"]');

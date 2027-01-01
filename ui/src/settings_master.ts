@@ -34,9 +34,20 @@ export type SettingsDetailRoute =
   | { kind: "ollama" }
   | { kind: "openrouter" }
   | { kind: "opencode-go" }
+  | { kind: "deepseek" }
   | { kind: "custom"; id: string }
   | { kind: "custom-add" }
   | { kind: "advanced" };
+
+export function isPromotedDeepSeekEndpoint(ep: RedactedCustomEndpointConfig): boolean {
+  return ep.id === "deepseek" || ep.preset === "deepseek";
+}
+
+export function findPromotedDeepSeekEndpoint(
+  endpoints: ReadonlyArray<RedactedCustomEndpointConfig>,
+): RedactedCustomEndpointConfig | null {
+  return endpoints.find(isPromotedDeepSeekEndpoint) ?? null;
+}
 
 export interface SettingsMasterDeps {
   onNavigate: (route: SettingsDetailRoute) => void;
@@ -364,12 +375,13 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   const root = el("div", "master-body");
   root.setAttribute("data-settings-view", "master");
 
-  // 1. Antigravity Subscription (static read-only Level-1 summary card — no Level-2 drill-down)
-  const agSec = el("section", "master-sec");
-  agSec.hidden = true;
-  agSec.append(el("h2", "sec-kicker", "Antigravity"));
-  const agGroup = el("div", "list-group");
+  // 1. Subscriptions (Antigravity static card + OpenAI Codex + OpenCode Go + Ollama)
+  const subSec = el("section", "master-sec");
+  subSec.append(el("h2", "sec-kicker", "Subscriptions"));
+  const subGroup = el("div", "list-group");
+
   const agCard = el("div", "list-row is-static");
+  agCard.hidden = true;
   agCard.dataset.settingsRow = "antigravity";
   agCard.setAttribute("data-provider", "antigravity");
   const agIc = el("span", "row-icon ic-ag");
@@ -385,38 +397,37 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   agNoteEl.hidden = true;
   agMain.append(agTopLine, agQuotaStack, agNoteEl);
   agCard.append(agIc, agMain);
-  agGroup.append(agCard);
-  agSec.append(agGroup);
 
-  // 2. Built-in Providers (5 rows)
-  const provSec = el("section", "master-sec");
-  provSec.append(el("h2", "sec-kicker", "Providers"));
-  const provGroup = el("div", "list-group");
-
-  const geminiRow = createProviderMasterRow("gemini", "Google AI Studio", "gemini", () => {
-    deps.onNavigate({ kind: "gemini" });
-  });
   const codexRow = createProviderMasterRow("codex", "OpenAI Codex", "codex", () => {
     deps.onNavigate({ kind: "codex" });
-  });
-  const ollamaRow = createProviderMasterRow("ollama", "Ollama", "ollama", () => {
-    deps.onNavigate({ kind: "ollama" });
-  });
-  const openRouterRow = createProviderMasterRow("openrouter", "OpenRouter", "openrouter", () => {
-    deps.onNavigate({ kind: "openrouter" });
   });
   const openCodeGoRow = createProviderMasterRow("opencode-go", "OpenCode Go", "opencode-go", () => {
     deps.onNavigate({ kind: "opencode-go" });
   });
+  const ollamaRow = createProviderMasterRow("ollama", "Ollama", "ollama", () => {
+    deps.onNavigate({ kind: "ollama" });
+  });
 
-  provGroup.append(
-    codexRow.button,
-    openCodeGoRow.button,
-    ollamaRow.button,
-    geminiRow.button,
-    openRouterRow.button,
-  );
-  provSec.append(provGroup);
+  subGroup.append(agCard, codexRow.button, openCodeGoRow.button, ollamaRow.button);
+  subSec.append(subGroup);
+
+  // 2. API Keys (Google AI Studio + OpenRouter + promoted DeepSeek)
+  const apiKeysSec = el("section", "master-sec");
+  apiKeysSec.append(el("h2", "sec-kicker", "API Keys"));
+  const apiKeysGroup = el("div", "list-group");
+
+  const geminiRow = createProviderMasterRow("gemini", "Google AI Studio", "gemini", () => {
+    deps.onNavigate({ kind: "gemini" });
+  });
+  const openRouterRow = createProviderMasterRow("openrouter", "OpenRouter", "openrouter", () => {
+    deps.onNavigate({ kind: "openrouter" });
+  });
+  const deepseekRow = createProviderMasterRow("deepseek", "DeepSeek", "deepseek", () => {
+    deps.onNavigate({ kind: "deepseek" });
+  });
+
+  apiKeysGroup.append(geminiRow.button, openRouterRow.button, deepseekRow.button);
+  apiKeysSec.append(apiKeysGroup);
 
   // 3. Custom Endpoints (dynamic 0..=16 rows + "+ Add")
   const ceSec = el("section", "master-sec");
@@ -491,7 +502,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   advGroup.append(updRow, advRow);
   advSec.append(advGroup);
 
-  root.append(agSec, provSec, ceSec, advSec);
+  root.append(subSec, apiKeysSec, ceSec, advSec);
 
   let lastAgQuotaSig = "";
   let lastCustomSig = "";
@@ -562,11 +573,11 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       state.sidecarStatus !== "session_expired" &&
       state.sidecarStatus !== "disconnected";
 
-    // 1. Antigravity (static Level-1 card)
+    // 1. Antigravity (static Level-1 row inside Subscriptions)
     const agSub = snap?.antigravity_subscription ?? null;
     const agState = sidecarHealthy ? snap?.antigravity_subscription_state ?? null : null;
     if (agSub) {
-      agSec.hidden = false;
+      agCard.hidden = false;
       const badge = formatAntigravityStatusBadge(agSub);
       agMetaEl.className = "row-status-meta row-status-meta-ag num";
       agMetaEl.textContent = badge;
@@ -590,7 +601,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
         }
       }
     } else if (agState === "loading" || agState === "unavailable") {
-      agSec.hidden = false;
+      agCard.hidden = false;
       agMetaEl.className = "row-status-meta row-status-meta-ag is-muted";
       agMetaEl.textContent = agState === "loading" ? "Loading\u2026" : "Unavailable";
       agMetaEl.removeAttribute("title");
@@ -604,7 +615,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
         agCard.classList.remove("has-quota");
       }
     } else {
-      agSec.hidden = true;
+      agCard.hidden = true;
     }
 
     // 2a. Google AI Studio (clean single-line, zero placeholder bars)
@@ -709,9 +720,22 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowQuotaItems(openCodeGoRow, []);
     }
 
-    // 3. Custom Endpoints
-    const customEndpoints = snap?.config.providers.custom_endpoints ?? [];
-    updateCustomRows(customEndpoints, customEndpoints.length < MAX_CUSTOM_ENDPOINTS);
+    // 2f. Promoted DeepSeek (under API Keys, backed by custom_endpoints DeepSeek preset)
+    const allCustomEndpoints = snap?.config.providers.custom_endpoints ?? [];
+    const deepseekEp = findPromotedDeepSeekEndpoint(allCustomEndpoints);
+    if (deepseekEp) {
+      if (deepseekEp.enabled) {
+        updateRowMeta(deepseekRow, "ok", formatModelCount(deepseekEp.enabled_models.length));
+      } else {
+        updateRowMeta(deepseekRow, "muted", "Disabled");
+      }
+    } else {
+      updateRowMeta(deepseekRow, "muted", "Not set");
+    }
+
+    // 3. Custom Endpoints (exclude promoted DeepSeek so it is never shown twice)
+    const otherCustomEndpoints = allCustomEndpoints.filter((ep) => !isPromotedDeepSeekEndpoint(ep));
+    updateCustomRows(otherCustomEndpoints, allCustomEndpoints.length < MAX_CUSTOM_ENDPOINTS);
     ceAddRow.disabled = !canCall || writeBusy;
 
     // 4. General & Advanced

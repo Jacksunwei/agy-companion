@@ -304,7 +304,7 @@ describe("Quota views & Antigravity subscription", () => {
       assert.equal(card.querySelector("progress"), null);
     });
 
-    it("drops the email from the badge when absent and hides the whole section when the field is null", (t) => {
+    it("drops the email from the badge when absent and hides the Antigravity row when the field is null", (t) => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       const sub = subscription();
@@ -312,7 +312,6 @@ describe("Quota views & Antigravity subscription", () => {
       sub.groups[0].buckets[0].resets_at_ms = null;
       view.update(makeState({ snapshot: snapshotFor(sub) }));
       const card = root.querySelector('[data-provider="antigravity"]')!;
-      const sec = card.closest("section.master-sec")!;
       assert.equal(card.querySelector(".row-status-meta")?.textContent, "Google AI Pro");
       const firstItem = card.querySelectorAll(".l1-q-item")[0];
       assert.equal(firstItem.getAttribute("title")?.includes("Resets"), false);
@@ -320,10 +319,10 @@ describe("Quota views & Antigravity subscription", () => {
 
       for (const absent of [null, undefined]) {
         view.update(makeState({ snapshot: snapshotFor(absent) }));
-        assert.equal(sec.hidden, true);
+        assert.equal(card.hidden, true);
       }
       view.update(makeState({ snapshot: null }));
-      assert.equal(sec.hidden, true);
+      assert.equal(card.hidden, true);
     });
 
     it("caps raw unnormalized 5h buckets to 0% per group when weekly is 0%, without affecting <1% weekly or other groups", (t) => {
@@ -401,13 +400,12 @@ describe("Quota views & Antigravity subscription", () => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       const card = root.querySelector('[data-provider="antigravity"]')!;
-      const sec = card.closest("section.master-sec")!;
       const meta = card.querySelector(".row-status-meta")!;
       const note = card.querySelector(".ag-l1-note")!;
 
       // 1) Cold-start loading state
       view.update(makeState({ snapshot: snapshotFor(null, "loading") }));
-      assert.equal(sec.hidden, false);
+      assert.equal(card.hidden, false);
       assert.equal(meta.classList.contains("is-muted"), true);
       assert.equal(meta.textContent, "Loading\u2026");
       assert.equal(meta.getAttribute("title"), null);
@@ -418,7 +416,7 @@ describe("Quota views & Antigravity subscription", () => {
 
       // 2) Transition loading -> ready
       view.update(makeState({ snapshot: snapshotFor(subscription(), "ready") }));
-      assert.equal(sec.hidden, false);
+      assert.equal(card.hidden, false);
       assert.equal(meta.classList.contains("is-muted"), false);
       assert.equal(meta.textContent, "Google AI Pro \u00b7 user@example.com");
       assert.equal(meta.getAttribute("title"), "Google AI Pro \u00b7 user@example.com");
@@ -427,13 +425,13 @@ describe("Quota views & Antigravity subscription", () => {
 
       // 3) Transition ready -> hidden
       view.update(makeState({ snapshot: snapshotFor(null, null) }));
-      assert.equal(sec.hidden, true);
+      assert.equal(card.hidden, true);
 
       // 4) Transition loading -> unavailable
       view.update(makeState({ snapshot: snapshotFor(null, "loading") }));
       assert.equal(meta.textContent, "Loading\u2026");
       view.update(makeState({ snapshot: snapshotFor(null, "unavailable") }));
-      assert.equal(sec.hidden, false);
+      assert.equal(card.hidden, false);
       assert.equal(meta.classList.contains("is-muted"), true);
       assert.equal(meta.textContent, "Unavailable");
       assert.equal(meta.getAttribute("title"), null);
@@ -446,13 +444,13 @@ describe("Quota views & Antigravity subscription", () => {
       //    while preserving any already-cached subscription.
       for (const sidecarStatus of ["session_expired", "disconnected"] as const) {
         view.update(makeState({ sidecarStatus, snapshot: snapshotFor(null, "loading") }));
-        assert.equal(sec.hidden, true, `${sidecarStatus} must hide uncached loading state`);
+        assert.equal(card.hidden, true, `${sidecarStatus} must hide uncached loading state`);
 
         view.update(makeState({ sidecarStatus, snapshot: snapshotFor(null, "unavailable") }));
-        assert.equal(sec.hidden, true, `${sidecarStatus} must hide uncached unavailable state`);
+        assert.equal(card.hidden, true, `${sidecarStatus} must hide uncached unavailable state`);
 
         view.update(makeState({ sidecarStatus, snapshot: snapshotFor(subscription(), "ready") }));
-        assert.equal(sec.hidden, false, `${sidecarStatus} must preserve cached subscription`);
+        assert.equal(card.hidden, false, `${sidecarStatus} must preserve cached subscription`);
         assert.equal(meta.classList.contains("is-muted"), false);
         assert.equal(meta.textContent, "Google AI Pro \u00b7 user@example.com");
       }
