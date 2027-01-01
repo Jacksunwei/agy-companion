@@ -331,47 +331,58 @@ describe("Custom Endpoints Aux Panel UI (States 1-4, C3 hygiene, lockout)", () =
     assert.equal(formCard.hidden, false);
     assert.ok(formCard.textContent.includes("Add OpenAI-Compatible Endpoint"));
 
+    // Generic Add form hides stale promoted DeepSeek preset bar and uses non-DeepSeek placeholders
     const nameInput = formCard.querySelector("#ce-name")!;
     const urlInput = formCard.querySelector("#ce-url")!;
-    const keyInput = formCard.querySelector("#ce-key")!;
     const urlHint = formCard.querySelector("#ce-url-hint")!;
     assert.equal(urlHint.textContent, BASE_URL_HINT_DEFAULT);
     assert.equal(formCard.querySelector(".ce-slug-tag"), null);
+    assert.equal(formCard.querySelector(".ce-presets-row")?.hidden ?? true, true);
+    assert.equal(formCard.querySelectorAll(".ce-preset-btn").length, 0);
+    assert.equal(nameInput.placeholder, "e.g. LiteLLM, vLLM, Local Gateway");
+    assert.equal(
+      urlInput.placeholder,
+      "https://gateway.example.com/v1 or http://127.0.0.1:4000",
+    );
 
     // Client-side S3 validation preview rejects remote http://
     urlInput.value = "http://api.example.com/v1";
     urlInput.dispatchEvent(new FakeEvent("input", { bubbles: true }));
     assert.ok(urlHint.className.includes("is-err"));
 
-    // Select DeepSeek preset
-    const deepseekPresetBtn = formCard
-      .querySelectorAll(".ce-preset-btn")
-      .find((b) => b.textContent === "DeepSeek")!;
-    deepseekPresetBtn.click();
-    assert.equal(nameInput.value, "DeepSeek");
-    assert.equal(urlInput.value, "https://api.deepseek.com/v1");
-    assert.equal(formCard.querySelector(".ce-slug-tag"), null);
-    const echoCheckbox = formCard.querySelector("#ce-cap-echo")!;
-    const effortCheckbox = formCard.querySelector("#ce-cap-effort")!;
+    // Cancel generic Add form
+    formCard.querySelector("#ce-cancel-btn")!.click();
+    assert.equal(section.querySelector('[data-provider="custom-endpoints-form"]'), null);
+
+    // Open promoted DeepSeek streamlined setup via Pay-as-you-go -> DeepSeek
+    root.querySelector('[data-settings-row="deepseek"]')!.click();
+    const dsForm = section.querySelector('[data-provider="custom-endpoints-form"]')!;
+    assert.equal(dsForm.hidden, false);
+    assert.equal(dsForm.querySelector(".ce-presets-row")?.hidden ?? true, true);
+    const dsNameInput = dsForm.querySelector("#ce-name")!;
+    const dsUrlInput = dsForm.querySelector("#ce-url")!;
+    const dsKeyInput = dsForm.querySelector("#ce-key")!;
+    assert.equal(dsNameInput.value, "DeepSeek");
+    assert.equal(dsUrlInput.value, "https://api.deepseek.com/v1");
+    assert.equal(dsForm.querySelector(".ce-slug-tag"), null);
+    const echoCheckbox = dsForm.querySelector("#ce-cap-echo")!;
+    const effortCheckbox = dsForm.querySelector("#ce-cap-effort")!;
     assert.equal(echoCheckbox.checked, true);
     assert.equal(effortCheckbox.checked, true);
 
     // Key portal link opens external URL
-    const portalBtn = formCard.querySelector(".ce-label-row button.lnk")!;
+    const portalBtn = dsForm.querySelector(".ce-label-row button.lnk")!;
     assert.equal(portalBtn.hidden, false);
 
     // Type synthetic API key, verify Cancel clears draft (C3)
-    keyInput.value = "sk-synthetic-secret";
-    keyInput.dispatchEvent(new FakeEvent("input", { bubbles: true }));
-    formCard.querySelector("#ce-cancel-btn")!.click();
-    assert.equal(keyInput.value, "");
+    dsKeyInput.value = "sk-synthetic-secret";
+    dsKeyInput.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    dsForm.querySelector("#ce-cancel-btn")!.click();
+    assert.equal(dsKeyInput.value, "");
     assert.equal(section.querySelector('[data-provider="custom-endpoints-form"]'), null);
 
-    // Re-open with DeepSeek quick button, enter key, Test Connection, then Save & Fetch Models
-    section
-      .querySelectorAll('[data-provider="custom-endpoints"] button')
-      .find((b) => b.textContent === "DeepSeek")!
-      .click();
+    // Re-open via promoted DeepSeek row, enter key, Test Connection, then Save & Fetch Models
+    root.querySelector('[data-settings-row="deepseek"]')!.click();
     const form2 = section.querySelector('[data-provider="custom-endpoints-form"]')!;
     const keyInput2 = form2.querySelector("#ce-key")!;
     keyInput2.value = "sk-synthetic-secret-2";

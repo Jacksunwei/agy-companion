@@ -233,7 +233,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
 
   const setHeaderBrand = (
     title: string,
-    logoId: KnownProviderLogoId | "gear",
+    logoId: Exclude<KnownProviderLogoId, "antigravity"> | "gear",
     customHint?: string,
     baseUrl?: string,
   ): void => {
@@ -244,9 +244,6 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     if (logoId === "gear") {
       hdrIconSlot.className = "detail-hdr-icon ic-gear";
       hdrIconSlot.replaceChildren(createIcon("gear"));
-    } else if (logoId === "antigravity") {
-      hdrIconSlot.className = "detail-hdr-icon ic-ag";
-      hdrIconSlot.replaceChildren(createProviderLogoSvg("antigravity", { size: 20 }));
     } else {
       hdrIconSlot.className = "detail-hdr-icon";
       hdrIconSlot.replaceChildren(
@@ -275,7 +272,8 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       kind === "openrouter" ||
       kind === "opencode-go" ||
       kind === "custom" ||
-      (kind === "deepseek" && deepseekEp !== null);
+      kind === "custom-add" ||
+      kind === "deepseek";
     providerStack.classList.toggle("is-single-provider-detail", isSingleProvider);
 
     geminiKeySection.root.hidden = kind !== "gemini";
@@ -288,6 +286,8 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       kind !== "custom" && kind !== "custom-add" && kind !== "deepseek";
     advSection.root.hidden = kind !== "advanced";
 
+    const editingForm = state?.customEndpointForm?.mode === "edit" ? state.customEndpointForm : null;
+
     if (kind === "gemini") {
       setHeaderBrand("Google AI Studio", "gemini");
     } else if (kind === "codex") {
@@ -299,11 +299,13 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     } else if (kind === "opencode-go") {
       setHeaderBrand("OpenCode Go", "opencode-go");
     } else if (kind === "deepseek") {
-      setHeaderBrand("DeepSeek", "deepseek");
       if (deepseekEp) {
+        const isEditing = editingForm?.editingId === deepseekEp.id;
+        setHeaderBrand(isEditing ? `Edit ${deepseekEp.name}` : "DeepSeek", "deepseek");
         customEndpointsCard.setDetailFilter({ kind: "endpoint", id: deepseekEp.id });
       } else {
-        customEndpointsCard.setDetailFilter({ kind: "form" });
+        setHeaderBrand("DeepSeek", "deepseek");
+        customEndpointsCard.setDetailFilter({ kind: "form", promotedPreset: "deepseek" });
       }
     } else if (activeRoute.kind === "custom") {
       const targetId = activeRoute.id;
@@ -311,11 +313,18 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
         (e) => e.id === targetId,
       );
       const hint = ep ? `${ep.preset ?? ""} ${ep.name}`.trim() : "";
-      setHeaderBrand(ep?.name ?? targetId, "custom", hint, ep?.base_url);
+      const displayName = ep?.name ?? targetId;
+      const isEditing = editingForm?.editingId === targetId;
+      setHeaderBrand(
+        isEditing ? `Edit ${displayName}` : displayName,
+        "custom",
+        hint,
+        ep?.base_url,
+      );
       customEndpointsCard.setDetailFilter({ kind: "endpoint", id: targetId });
     } else if (kind === "custom-add") {
-      setHeaderBrand("Add Endpoint", "custom");
-      customEndpointsCard.setDetailFilter({ kind: "form" });
+      setHeaderBrand("Add custom endpoint", "custom");
+      customEndpointsCard.setDetailFilter({ kind: "form", promotedPreset: null });
     } else if (kind === "advanced") {
       setHeaderBrand("Advanced", "gear");
     }

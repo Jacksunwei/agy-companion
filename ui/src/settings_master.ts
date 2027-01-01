@@ -6,6 +6,7 @@ import {
   DEFAULT_ENABLED_OPENROUTER_MODELS,
   DEFAULT_OLLAMA_LOCAL_CONFIG,
 } from "./catalogs.ts";
+import { formatCodexPlanLabel } from "./codex_settings.ts";
 import { MAX_CUSTOM_ENDPOINTS } from "./custom_endpoints_decoders.ts";
 import {
   createIcon,
@@ -235,10 +236,13 @@ function buildOllamaQuotaItems(snap: OllamaBalanceSnapshot | null | undefined): 
   if (snap.included && snap.included.allowance_usd > 0) {
     const balance = Math.max(0, Math.min(snap.included.allowance_usd, snap.included.balance_usd));
     const pct = (balance / snap.included.allowance_usd) * 100;
+    const balanceText = formatExactUsd(balance);
+    const capText = formatCapUsd(snap.included.allowance_usd);
     items.push({
       label: "Inc",
       pct,
-      valText: `${formatExactUsd(balance)} / ${formatCapUsd(snap.included.allowance_usd)}`,
+      valText: `${balanceText} / ${capText}`,
+      tooltipTitle: `Included allowance \u00b7 ${balanceText} remaining of ${capText}`,
     });
   }
   if (
@@ -246,19 +250,33 @@ function buildOllamaQuotaItems(snap: OllamaBalanceSnapshot | null | undefined): 
     Number.isFinite(snap.purchased_balance_usd) &&
     snap.purchased_balance_usd > 0
   ) {
+    const extraText = formatExactUsd(snap.purchased_balance_usd);
     items.push({
       label: "Extra",
       pct: null,
-      valText: formatExactUsd(snap.purchased_balance_usd),
+      valText: extraText,
+      tooltipTitle: `Purchased extra balance \u00b7 ${extraText}`,
     });
   }
   if (snap.session && Number.isFinite(snap.session.remaining_percent)) {
     const pct = Math.max(0, Math.min(100, snap.session.remaining_percent));
-    items.push({ label: "Ses", pct, valText: formatPctText(pct) });
+    const pctText = formatPctText(pct);
+    items.push({
+      label: "Ses",
+      pct,
+      valText: pctText,
+      tooltipTitle: `Session limit \u00b7 ${pctText} remaining`,
+    });
   }
   if (snap.weekly && Number.isFinite(snap.weekly.remaining_percent)) {
     const pct = Math.max(0, Math.min(100, snap.weekly.remaining_percent));
-    items.push({ label: "Wk", pct, valText: formatPctText(pct) });
+    const pctText = formatPctText(pct);
+    items.push({
+      label: "Wk",
+      pct,
+      valText: pctText,
+      tooltipTitle: `Weekly limit \u00b7 ${pctText} remaining`,
+    });
   }
   return items.slice(0, 3);
 }
@@ -278,17 +296,32 @@ function buildOpenRouterQuotaItems(
           ? Math.max(0, Math.min(limitUsd, status.limit_remaining_usd))
           : Math.max(0, Math.min(limitUsd, limitUsd - status.usage_usd));
     const pct = limitUsd <= 0 ? 0 : Math.max(0, Math.min(100, (remaining / limitUsd) * 100));
+    const remText = formatExactUsd(remaining);
+    const capText = formatCapUsd(limitUsd);
     return [
       {
         label: "Cap",
         pct,
-        valText: `${formatExactUsd(remaining)} / ${formatCapUsd(limitUsd)}`,
+        valText: `${remText} / ${capText}`,
+        tooltipTitle: `Key spend limit \u00b7 ${remText} remaining of ${capText}`,
       },
     ];
   }
+  const dailyText = formatExactUsd(status.usage_daily_usd);
+  const monthlyText = formatExactUsd(status.usage_monthly_usd);
   return [
-    { label: "1d", pct: null, valText: formatExactUsd(status.usage_daily_usd) },
-    { label: "30d", pct: null, valText: formatExactUsd(status.usage_monthly_usd) },
+    {
+      label: "1d",
+      pct: null,
+      valText: dailyText,
+      tooltipTitle: `Today's spend \u00b7 ${dailyText}`,
+    },
+    {
+      label: "30d",
+      pct: null,
+      valText: monthlyText,
+      tooltipTitle: `30-day spend \u00b7 ${monthlyText}`,
+    },
   ];
 }
 
@@ -655,10 +688,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowMeta(codexRow, "warn", "Signing in\u2026");
       updateRowQuotaItems(codexRow, []);
     } else if (codexAuth) {
-      const rawPlan = (codex?.plan_type ?? "").trim();
-      const planLabel = rawPlan
-        ? rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1).toLowerCase()
-        : "";
+      const planLabel = formatCodexPlanLabel(codex?.plan_type);
       const meta = planLabel
         ? `${planLabel} \u00b7 ${formatModelCount(codexCount)}`
         : formatModelCount(codexCount);
@@ -725,7 +755,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowMeta(
         openCodeGoRow,
         "ok",
-        ocCount > 0 ? formatModelCount(ocCount) : "Connected",
+        formatModelCount(ocCount),
       );
       updateRowQuotaItems(
         openCodeGoRow,

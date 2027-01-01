@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { formatCodexPlanLabel } from "../src/codex_settings.ts";
 import {
   createSettingsHarness,
   loadActiveSnapshot,
@@ -236,8 +237,15 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     master.querySelector('[data-settings-row="deepseek"]')!.click();
     assert.equal(view.getActiveRoute().kind, "deepseek");
     assert.equal(master.hidden, true);
+    // Unconfigured DeepSeek opens streamlined setup (no preset bar, DeepSeek API key primary, collapsed Endpoint & advanced)
     const ceForm = root.querySelector(".ce-form");
-    assert.ok(ceForm, "Clicking unconfigured DeepSeek opens pre-filled Add form");
+    assert.ok(ceForm, "Clicking unconfigured DeepSeek opens streamlined setup form");
+    assert.equal(ceForm.querySelector(".ce-presets-row")?.hidden ?? true, true);
+    assert.ok(ceForm.textContent.includes("DeepSeek API key"));
+    const dsAdvDetails = ceForm.querySelector("details");
+    assert.ok(dsAdvDetails);
+    assert.equal(dsAdvDetails.open, false);
+    assert.ok(dsAdvDetails.textContent.includes("Endpoint & advanced"));
     const cancelBtn = ceForm
       .querySelectorAll("button")
       .find((b) => b.textContent === "Cancel");
@@ -366,6 +374,12 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(agItems[2].classList.contains("is-warn"), true);
     assert.equal(agItems[3].classList.contains("is-danger"), true);
 
+    // Shared Codex plan label normalizes prolite/pro_lite -> "Pro Lite"
+    assert.equal(formatCodexPlanLabel("prolite"), "Pro Lite");
+    assert.equal(formatCodexPlanLabel("pro_lite"), "Pro Lite");
+    assert.equal(formatCodexPlanLabel("plus"), "Plus");
+    assert.equal(formatCodexPlanLabel("enterprise"), "Enterprise");
+
     // Codex: 5h 16% (amber), Wk 75% (neutral)
     const codexItems = getItems("codex");
     assert.equal(codexItems.length, 2);
@@ -374,17 +388,19 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(codexItems[0].classList.contains("is-warn"), true);
     assert.equal(codexItems[1].classList.contains("is-warn"), false);
 
-    // Ollama: Ses 65% (neutral), Wk 3% (red)
+    // Ollama: Ses 65% (neutral), Wk 3% (red) + hover tooltipTitle
     const ollamaItems = getItems("ollama");
     assert.equal(ollamaItems.length, 2);
     assert.equal(ollamaItems[0].querySelector(".l1-q-val")?.textContent, "65%");
+    assert.ok(ollamaItems[0].getAttribute("title"), "Ollama micro-bar should expose tooltipTitle");
     assert.equal(ollamaItems[1].classList.contains("is-danger"), true);
 
-    // OpenRouter: Cap $18.40 / $25
+    // OpenRouter: Cap $18.40 / $25 + hover tooltipTitle
     const orItems = getItems("openrouter");
     assert.equal(orItems.length, 1);
     assert.equal(orItems[0].querySelector(".l1-q-lbl")?.textContent, "Cap");
     assert.equal(orItems[0].querySelector(".l1-q-val")?.textContent, "$18.40 / $25");
+    assert.ok(orItems[0].getAttribute("title"), "OpenRouter micro-bar should expose tooltipTitle");
 
     // OpenCode Go: 5h 60% (neutral), Wk 18% (amber), Mo 4% (red)
     const ocItems = getItems("opencode-go");
@@ -456,7 +472,7 @@ describe("Settings Master -> Detail (Option C v3)", () => {
       ["openrouter", "openrouter", true],
       ["opencode-go", "opencode-go", true],
       ["deepseek", "deepseek", true],
-      ["custom-add", "custom-add", false],
+      ["custom-add", "custom-add", true],
       ["advanced", "advanced", false],
     ];
     for (const [rowKey, expectedKind, expectSingleProvider] of targets) {
@@ -468,6 +484,10 @@ describe("Settings Master -> Detail (Option C v3)", () => {
         expectSingleProvider,
         `is-single-provider-detail for ${rowKey}`,
       );
+      if (expectedKind === "custom-add") {
+        assert.equal(root.querySelector(".detail-hdr-title")?.textContent, "Add custom endpoint");
+        assert.equal(root.querySelector(".ce-presets-row")?.hidden ?? true, true);
+      }
       if (expectedKind === "advanced") {
         const updatesWrap = root.querySelector(".updates-ctrl-wrap");
         assert.equal(updatesWrap?.hidden, true, "Auto-check for updates must not duplicate inside Level-2 Advanced");
