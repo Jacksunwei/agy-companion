@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { formatCodexPlanLabel } from "../src/codex_settings.ts";
 import {
   createSettingsHarness,
   loadActiveSnapshot,
@@ -141,40 +142,165 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(master.hidden, false);
     assert.equal(view.getActiveRoute().kind, "master");
 
-    const rowKeys = [
-      "antigravity",
-      "gemini",
-      "codex",
-      "ollama",
-      "openrouter",
-      "opencode-go",
-      "custom:deepseek",
-      "custom-add",
-      "auto-check-updates",
-      "advanced",
-    ];
-    for (const key of rowKeys) {
-      assert.ok(master.querySelector(`[data-settings-row="${key}"]`), `Expected Master row ${key}`);
-    }
-    const providerOrder = master
-      .querySelectorAll(".master-sec")[1]
-      ?.querySelectorAll("[data-settings-row]")
-      .map((node) => node.getAttribute("data-settings-row"));
-    assert.deepEqual(providerOrder, [
-      "codex",
-      "opencode-go",
-      "ollama",
-      "gemini",
-      "openrouter",
+    // Verify exact 5-section grouping & order: Antigravity -> Subscriptions -> Pay-as-you-go -> Custom Endpoints -> General & Advanced
+    const kickers = master.querySelectorAll("h2.sec-kicker").map((h) => h.textContent);
+    assert.deepEqual(kickers, [
+      "Antigravity",
+      "Subscriptions",
+      "Pay-as-you-go",
+      "Custom Endpoints",
+      "General & Advanced",
     ]);
+    const sectionRows = (title: string) => {
+      const sec = master
+        .querySelectorAll("section.master-sec")
+        .find((s) => s.querySelector("h2.sec-kicker")?.textContent === title)!;
+      return sec.querySelectorAll("[data-settings-row]").map((r) => r.getAttribute("data-settings-row"));
+    };
+    assert.deepEqual(sectionRows("Antigravity"), ["antigravity"]);
+    assert.deepEqual(sectionRows("Subscriptions"), ["codex", "opencode-go", "ollama"]);
+    assert.deepEqual(sectionRows("Pay-as-you-go"), ["gemini", "openrouter", "deepseek"]);
+    assert.deepEqual(sectionRows("Custom Endpoints"), ["custom-add"]);
+    assert.deepEqual(sectionRows("General & Advanced"), ["auto-check-updates", "advanced"]);
+
+    assert.equal(master.querySelector('[data-settings-row="custom:deepseek"]'), null, "Promoted DeepSeek must not duplicate in Custom Endpoints");
     assert.equal(master.querySelector('[data-settings-row="advanced-plan"]'), null);
     assert.equal(master.querySelector('[data-settings-row="advanced-proxy"]'), null);
     assert.equal(master.querySelector('[data-settings-row="ollama-local"]'), null, "Ollama Local must be unified inside ollama row");
 
-    // Custom Endpoint row shows clean model count without · Loopback
-    const ceRow = master.querySelector('[data-settings-row="custom:deepseek"]')!;
-    assert.equal(ceRow.querySelector(".row-status-meta")?.textContent, "1 model");
-    assert.equal(ceRow.textContent.includes("Loopback"), false);
+    // Promoted DeepSeek row shows clean model count without · Loopback
+    const dsRow = master.querySelector('[data-settings-row="deepseek"]')!;
+    assert.equal(dsRow.querySelector(".row-status-meta")?.textContent, "1 model");
+    assert.equal(dsRow.textContent.includes("Loopback"), false);
+
+    // Auto-migration: custom endpoint with preset: null & custom id on api.deepseek.com promotes to Pay-as-you-go -> DeepSeek,
+    // and when a second deepseek.com endpoint exists, only the promoted one is excluded from Custom Endpoints.
+    const migratedSnap: SettingsSnapshot = {
+      ...snap,
+      config: {
+        ...snap.config,
+        providers: {
+          ...snap.config.providers,
+          custom_endpoints: [
+            {
+              id: "my-ds",
+              name: "My DeepSeek",
+              base_url: "https://api.deepseek.com/v1",
+              enabled: true,
+              preset: null,
+              enabled_models: ["deepseek-chat", "deepseek-reasoner"],
+              manual_models: [],
+              timeout_secs: 600,
+              api_key_configured: true,
+              api_key_hint: "sk-...1111",
+            },
+            {
+              id: "my-ds-alt",
+              name: "DeepSeek Backup",
+              base_url: "https://api.deepseek.com/v1",
+              enabled: true,
+              preset: null,
+              enabled_models: ["deepseek-chat"],
+              manual_models: [],
+              timeout_secs: 600,
+              api_key_configured: true,
+              api_key_hint: "sk-...2222",
+            },
+          ],
+        },
+      },
+    };
+    view.update(makeState({ snapshot: migratedSnap }));
+    assert.equal(
+      master.querySelector('[data-settings-row="deepseek"] .row-status-meta')?.textContent,
+      "2 models",
+    );
+    assert.equal(master.querySelector('[data-settings-row="custom:my-ds"]'), null);
+    assert.ok(master.querySelector('[data-settings-row="custom:my-ds-alt"]'));
+
+    // Non-official base_url with id/preset "deepseek" must NOT be promoted (official deepseek.com host is decisive)
+    const spoofedHostSnap: SettingsSnapshot = {
+      ...snap,
+      config: {
+        ...snap.config,
+        providers: {
+          ...snap.config.providers,
+          custom_endpoints: [
+            {
+              id: "deepseek",
+              name: "My DeepSeek Proxy",
+              base_url: "https://gateway.example.com/v1",
+              enabled: true,
+              preset: "deepseek",
+              enabled_models: ["deepseek-chat"],
+              manual_models: [],
+              timeout_secs: 600,
+              api_key_configured: true,
+              api_key_hint: "sk-...3333",
+            },
+          ],
+        },
+      },
+    };
+    view.update(makeState({ snapshot: spoofedHostSnap }));
+    assert.equal(
+      master.querySelector('[data-settings-row="deepseek"] .row-status-meta')?.textContent,
+      "Not set",
+    );
+    assert.ok(master.querySelector('[data-settings-row="custom:deepseek"]'));
+
+    // Unconfigured DeepSeek shows "Not set", clicking opens pre-filled Add form, Cancel pops back to Master
+    const withoutDeepSeek: SettingsSnapshot = {
+      ...snap,
+      config: {
+        ...snap.config,
+        providers: {
+          ...snap.config.providers,
+          custom_endpoints: [],
+        },
+      },
+    };
+    view.update(makeState({ snapshot: withoutDeepSeek }));
+    assert.equal(
+      master.querySelector('[data-settings-row="deepseek"] .row-status-meta')?.textContent,
+      "Not set",
+    );
+    master.querySelector('[data-settings-row="deepseek"]')!.click();
+    assert.equal(view.getActiveRoute().kind, "deepseek");
+    assert.equal(master.hidden, true);
+    // Unconfigured DeepSeek opens streamlined API-key-only setup (presets, Name, Base URL, and Advanced capabilities all hidden)
+    const ceForm = root.querySelector(".ce-form");
+    assert.ok(ceForm, "Clicking unconfigured DeepSeek opens streamlined setup form");
+    assert.equal(ceForm.querySelector(".ce-presets-row")?.hidden ?? true, true);
+    assert.ok(ceForm.textContent.includes("DeepSeek API key"));
+    assert.equal(ceForm.querySelector("#ce-name")?.closest(".ce-field")?.hidden, true);
+    assert.equal(ceForm.querySelector("#ce-url")?.closest(".ce-field")?.hidden, true);
+    assert.equal(ceForm.querySelector("details")?.hidden, true);
+    const cancelBtn = ceForm
+      .querySelectorAll("button")
+      .find((b) => b.textContent === "Cancel");
+    assert.ok(cancelBtn);
+    cancelBtn.click();
+    view.update(makeState({ snapshot: withoutDeepSeek, customEndpointForm: null }));
+    assert.equal(view.getActiveRoute().kind, "master");
+    assert.equal(master.hidden, false);
+    view.update(makeState({ snapshot: snap }));
+
+    // Configured DeepSeek Edit mode also hides presets, Name, Base URL, and Advanced capabilities
+    master.querySelector('[data-settings-row="deepseek"]')!.click();
+    assert.equal(view.getActiveRoute().kind, "deepseek");
+    const editBtn = root
+      .querySelectorAll('[data-custom-endpoint-id="deepseek"] button')
+      .find((b) => b.textContent === "Edit");
+    assert.ok(editBtn, "Configured DeepSeek card should have an Edit button");
+    editBtn.click();
+    const dsEditForm = root.querySelector(".ce-form")!;
+    assert.equal(dsEditForm.querySelector(".ce-presets-row")?.hidden ?? true, true);
+    assert.equal(dsEditForm.querySelector("#ce-name")?.closest(".ce-field")?.hidden, true);
+    assert.equal(dsEditForm.querySelector("#ce-url")?.closest(".ce-field")?.hidden, true);
+    assert.equal(dsEditForm.querySelector("details")?.hidden, true);
+    dsEditForm.querySelector("#ce-cancel-btn")!.click();
+    root.querySelector('button[data-settings-back="true"]')!.click();
 
     // Ollama unified Level-1 status copy across Cloud & Local / Cloud / Local / Not set
     const ollamaMeta = () =>
@@ -294,6 +420,12 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(agItems[2].classList.contains("is-warn"), true);
     assert.equal(agItems[3].classList.contains("is-danger"), true);
 
+    // Shared Codex plan label normalizes prolite/pro_lite -> "Pro Lite"
+    assert.equal(formatCodexPlanLabel("prolite"), "Pro Lite");
+    assert.equal(formatCodexPlanLabel("pro_lite"), "Pro Lite");
+    assert.equal(formatCodexPlanLabel("plus"), "Plus");
+    assert.equal(formatCodexPlanLabel("enterprise"), "Enterprise");
+
     // Codex: 5h 16% (amber), Wk 75% (neutral)
     const codexItems = getItems("codex");
     assert.equal(codexItems.length, 2);
@@ -302,17 +434,19 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(codexItems[0].classList.contains("is-warn"), true);
     assert.equal(codexItems[1].classList.contains("is-warn"), false);
 
-    // Ollama: Ses 65% (neutral), Wk 3% (red)
+    // Ollama: Ses 65% (neutral), Wk 3% (red) + hover tooltipTitle
     const ollamaItems = getItems("ollama");
     assert.equal(ollamaItems.length, 2);
     assert.equal(ollamaItems[0].querySelector(".l1-q-val")?.textContent, "65%");
+    assert.ok(ollamaItems[0].getAttribute("title"), "Ollama micro-bar should expose tooltipTitle");
     assert.equal(ollamaItems[1].classList.contains("is-danger"), true);
 
-    // OpenRouter: Cap $18.40 / $25
+    // OpenRouter: Cap $18.40 / $25 + hover tooltipTitle
     const orItems = getItems("openrouter");
     assert.equal(orItems.length, 1);
     assert.equal(orItems[0].querySelector(".l1-q-lbl")?.textContent, "Cap");
     assert.equal(orItems[0].querySelector(".l1-q-val")?.textContent, "$18.40 / $25");
+    assert.ok(orItems[0].getAttribute("title"), "OpenRouter micro-bar should expose tooltipTitle");
 
     // OpenCode Go: 5h 60% (neutral), Wk 18% (amber), Mo 4% (red)
     const ocItems = getItems("opencode-go");
@@ -321,9 +455,9 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(ocItems[1].classList.contains("is-warn"), true);
     assert.equal(ocItems[2].classList.contains("is-danger"), true);
 
-    // AI Studio & Custom Endpoints must NOT render quota micro-bars
+    // AI Studio & promoted DeepSeek must NOT render quota micro-bars
     assert.equal(getItems("gemini").length, 0);
-    assert.equal(getItems("custom:deepseek").length, 0);
+    assert.equal(getItems("deepseek").length, 0);
 
     // Ollama: purchased credits show as "Extra" even when included balance is $0.00
     view.update(
@@ -376,15 +510,15 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(view.getActiveRoute().kind, "master");
     assert.equal(master.hidden, false);
 
-    // Drill into each configurable built-in provider, custom endpoint, and advanced view
+    // Drill into each configurable built-in provider, promoted DeepSeek, custom add, and advanced view
     const targets: Array<[string, string, boolean]> = [
       ["gemini", "gemini", true],
       ["codex", "codex", true],
       ["ollama", "ollama", false],
       ["openrouter", "openrouter", true],
       ["opencode-go", "opencode-go", true],
-      ["custom:deepseek", "custom", true],
-      ["custom-add", "custom-add", false],
+      ["deepseek", "deepseek", true],
+      ["custom-add", "custom-add", true],
       ["advanced", "advanced", false],
     ];
     for (const [rowKey, expectedKind, expectSingleProvider] of targets) {
@@ -396,6 +530,13 @@ describe("Settings Master -> Detail (Option C v3)", () => {
         expectSingleProvider,
         `is-single-provider-detail for ${rowKey}`,
       );
+      if (expectedKind === "custom-add") {
+        assert.equal(root.querySelector(".detail-hdr-title")?.textContent, "Add custom endpoint");
+        assert.equal(root.querySelector(".ce-presets-row")?.hidden ?? true, true);
+        assert.equal(root.querySelector("#ce-name")?.closest(".ce-field")?.hidden, false);
+        assert.equal(root.querySelector("#ce-url")?.closest(".ce-field")?.hidden, false);
+        assert.equal(root.querySelector(".ce-form details")?.hidden, false);
+      }
       if (expectedKind === "advanced") {
         const updatesWrap = root.querySelector(".updates-ctrl-wrap");
         assert.equal(updatesWrap?.hidden, true, "Auto-check for updates must not duplicate inside Level-2 Advanced");

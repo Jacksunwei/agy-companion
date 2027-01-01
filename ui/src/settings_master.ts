@@ -6,6 +6,7 @@ import {
   DEFAULT_ENABLED_OPENROUTER_MODELS,
   DEFAULT_OLLAMA_LOCAL_CONFIG,
 } from "./catalogs.ts";
+import { formatCodexPlanLabel } from "./codex_settings.ts";
 import { MAX_CUSTOM_ENDPOINTS } from "./custom_endpoints_decoders.ts";
 import {
   createIcon,
@@ -34,9 +35,31 @@ export type SettingsDetailRoute =
   | { kind: "ollama" }
   | { kind: "openrouter" }
   | { kind: "opencode-go" }
+  | { kind: "deepseek" }
   | { kind: "custom"; id: string }
   | { kind: "custom-add" }
   | { kind: "advanced" };
+
+export function isDeepSeekOfficialHost(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "deepseek.com" || host.endsWith(".deepseek.com");
+  } catch {
+    return false;
+  }
+}
+
+export function findPromotedDeepSeekEndpoint(
+  endpoints: ReadonlyArray<RedactedCustomEndpointConfig>,
+): RedactedCustomEndpointConfig | null {
+  const official = endpoints.filter((ep) => isDeepSeekOfficialHost(ep.base_url));
+  return (
+    official.find((ep) => ep.id === "deepseek") ??
+    official.find((ep) => ep.preset === "deepseek") ??
+    official[0] ??
+    null
+  );
+}
 
 export interface SettingsMasterDeps {
   onNavigate: (route: SettingsDetailRoute) => void;
@@ -214,10 +237,13 @@ function buildOllamaQuotaItems(snap: OllamaBalanceSnapshot | null | undefined): 
   if (snap.included && snap.included.allowance_usd > 0) {
     const balance = Math.max(0, Math.min(snap.included.allowance_usd, snap.included.balance_usd));
     const pct = (balance / snap.included.allowance_usd) * 100;
+    const balanceText = formatExactUsd(balance);
+    const capText = formatCapUsd(snap.included.allowance_usd);
     items.push({
       label: "Inc",
       pct,
-      valText: `${formatExactUsd(balance)} / ${formatCapUsd(snap.included.allowance_usd)}`,
+      valText: `${balanceText} / ${capText}`,
+      tooltipTitle: `Included allowance \u00b7 ${balanceText} remaining of ${capText}`,
     });
   }
   if (
@@ -225,19 +251,33 @@ function buildOllamaQuotaItems(snap: OllamaBalanceSnapshot | null | undefined): 
     Number.isFinite(snap.purchased_balance_usd) &&
     snap.purchased_balance_usd > 0
   ) {
+    const extraText = formatExactUsd(snap.purchased_balance_usd);
     items.push({
       label: "Extra",
       pct: null,
-      valText: formatExactUsd(snap.purchased_balance_usd),
+      valText: extraText,
+      tooltipTitle: `Purchased extra balance \u00b7 ${extraText}`,
     });
   }
   if (snap.session && Number.isFinite(snap.session.remaining_percent)) {
     const pct = Math.max(0, Math.min(100, snap.session.remaining_percent));
-    items.push({ label: "Ses", pct, valText: formatPctText(pct) });
+    const pctText = formatPctText(pct);
+    items.push({
+      label: "Ses",
+      pct,
+      valText: pctText,
+      tooltipTitle: `Session limit \u00b7 ${pctText} remaining`,
+    });
   }
   if (snap.weekly && Number.isFinite(snap.weekly.remaining_percent)) {
     const pct = Math.max(0, Math.min(100, snap.weekly.remaining_percent));
-    items.push({ label: "Wk", pct, valText: formatPctText(pct) });
+    const pctText = formatPctText(pct);
+    items.push({
+      label: "Wk",
+      pct,
+      valText: pctText,
+      tooltipTitle: `Weekly limit \u00b7 ${pctText} remaining`,
+    });
   }
   return items.slice(0, 3);
 }
@@ -257,17 +297,32 @@ function buildOpenRouterQuotaItems(
           ? Math.max(0, Math.min(limitUsd, status.limit_remaining_usd))
           : Math.max(0, Math.min(limitUsd, limitUsd - status.usage_usd));
     const pct = limitUsd <= 0 ? 0 : Math.max(0, Math.min(100, (remaining / limitUsd) * 100));
+    const remText = formatExactUsd(remaining);
+    const capText = formatCapUsd(limitUsd);
     return [
       {
         label: "Cap",
         pct,
-        valText: `${formatExactUsd(remaining)} / ${formatCapUsd(limitUsd)}`,
+        valText: `${remText} / ${capText}`,
+        tooltipTitle: `Key spend limit \u00b7 ${remText} remaining of ${capText}`,
       },
     ];
   }
+  const dailyText = formatExactUsd(status.usage_daily_usd);
+  const monthlyText = formatExactUsd(status.usage_monthly_usd);
   return [
-    { label: "1d", pct: null, valText: formatExactUsd(status.usage_daily_usd) },
-    { label: "30d", pct: null, valText: formatExactUsd(status.usage_monthly_usd) },
+    {
+      label: "1d",
+      pct: null,
+      valText: dailyText,
+      tooltipTitle: `Today's spend \u00b7 ${dailyText}`,
+    },
+    {
+      label: "30d",
+      pct: null,
+      valText: monthlyText,
+      tooltipTitle: `30-day spend \u00b7 ${monthlyText}`,
+    },
   ];
 }
 
@@ -364,7 +419,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   const root = el("div", "master-body");
   root.setAttribute("data-settings-view", "master");
 
-  // 1. Antigravity Subscription (static read-only Level-1 summary card — no Level-2 drill-down)
+  // 1. Antigravity (built-in static read-only Level-1 summary section)
   const agSec = el("section", "master-sec");
   agSec.hidden = true;
   agSec.append(el("h2", "sec-kicker", "Antigravity"));
@@ -388,35 +443,41 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   agGroup.append(agCard);
   agSec.append(agGroup);
 
-  // 2. Built-in Providers (5 rows)
-  const provSec = el("section", "master-sec");
-  provSec.append(el("h2", "sec-kicker", "Providers"));
-  const provGroup = el("div", "list-group");
+  // 2. Subscriptions (OpenAI Codex + OpenCode Go + Ollama)
+  const subSec = el("section", "master-sec");
+  subSec.append(el("h2", "sec-kicker", "Subscriptions"));
+  const subGroup = el("div", "list-group");
 
-  const geminiRow = createProviderMasterRow("gemini", "Google AI Studio", "gemini", () => {
-    deps.onNavigate({ kind: "gemini" });
-  });
   const codexRow = createProviderMasterRow("codex", "OpenAI Codex", "codex", () => {
     deps.onNavigate({ kind: "codex" });
-  });
-  const ollamaRow = createProviderMasterRow("ollama", "Ollama", "ollama", () => {
-    deps.onNavigate({ kind: "ollama" });
-  });
-  const openRouterRow = createProviderMasterRow("openrouter", "OpenRouter", "openrouter", () => {
-    deps.onNavigate({ kind: "openrouter" });
   });
   const openCodeGoRow = createProviderMasterRow("opencode-go", "OpenCode Go", "opencode-go", () => {
     deps.onNavigate({ kind: "opencode-go" });
   });
+  const ollamaRow = createProviderMasterRow("ollama", "Ollama", "ollama", () => {
+    deps.onNavigate({ kind: "ollama" });
+  });
 
-  provGroup.append(
-    codexRow.button,
-    openCodeGoRow.button,
-    ollamaRow.button,
-    geminiRow.button,
-    openRouterRow.button,
-  );
-  provSec.append(provGroup);
+  subGroup.append(codexRow.button, openCodeGoRow.button, ollamaRow.button);
+  subSec.append(subGroup);
+
+  // 3. Pay-as-you-go (Google AI Studio + OpenRouter + promoted DeepSeek)
+  const apiKeysSec = el("section", "master-sec");
+  apiKeysSec.append(el("h2", "sec-kicker", "Pay-as-you-go"));
+  const apiKeysGroup = el("div", "list-group");
+
+  const geminiRow = createProviderMasterRow("gemini", "Google AI Studio", "gemini", () => {
+    deps.onNavigate({ kind: "gemini" });
+  });
+  const openRouterRow = createProviderMasterRow("openrouter", "OpenRouter", "openrouter", () => {
+    deps.onNavigate({ kind: "openrouter" });
+  });
+  const deepseekRow = createProviderMasterRow("deepseek", "DeepSeek", "deepseek", () => {
+    deps.onNavigate({ kind: "deepseek" });
+  });
+
+  apiKeysGroup.append(geminiRow.button, openRouterRow.button, deepseekRow.button);
+  apiKeysSec.append(apiKeysGroup);
 
   // 3. Custom Endpoints (dynamic 0..=16 rows + "+ Add")
   const ceSec = el("section", "master-sec");
@@ -491,7 +552,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   advGroup.append(updRow, advRow);
   advSec.append(advGroup);
 
-  root.append(agSec, provSec, ceSec, advSec);
+  root.append(agSec, subSec, apiKeysSec, ceSec, advSec);
 
   let lastAgQuotaSig = "";
   let lastCustomSig = "";
@@ -562,7 +623,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       state.sidecarStatus !== "session_expired" &&
       state.sidecarStatus !== "disconnected";
 
-    // 1. Antigravity (static Level-1 card)
+    // 1. Antigravity (static Level-1 top section)
     const agSub = snap?.antigravity_subscription ?? null;
     const agState = sidecarHealthy ? snap?.antigravity_subscription_state ?? null : null;
     if (agSub) {
@@ -628,10 +689,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowMeta(codexRow, "warn", "Signing in\u2026");
       updateRowQuotaItems(codexRow, []);
     } else if (codexAuth) {
-      const rawPlan = (codex?.plan_type ?? "").trim();
-      const planLabel = rawPlan
-        ? rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1).toLowerCase()
-        : "";
+      const planLabel = formatCodexPlanLabel(codex?.plan_type);
       const meta = planLabel
         ? `${planLabel} \u00b7 ${formatModelCount(codexCount)}`
         : formatModelCount(codexCount);
@@ -698,7 +756,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowMeta(
         openCodeGoRow,
         "ok",
-        ocCount > 0 ? formatModelCount(ocCount) : "Connected",
+        formatModelCount(ocCount),
       );
       updateRowQuotaItems(
         openCodeGoRow,
@@ -709,9 +767,26 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       updateRowQuotaItems(openCodeGoRow, []);
     }
 
-    // 3. Custom Endpoints
-    const customEndpoints = snap?.config.providers.custom_endpoints ?? [];
-    updateCustomRows(customEndpoints, customEndpoints.length < MAX_CUSTOM_ENDPOINTS);
+    // 2f. Promoted DeepSeek (under Pay-as-you-go, backed by custom_endpoints DeepSeek preset)
+    const allCustomEndpoints = snap?.config.providers.custom_endpoints ?? [];
+    const deepseekEp = findPromotedDeepSeekEndpoint(allCustomEndpoints);
+    if (deepseekEp) {
+      if (deepseekEp.enabled) {
+        updateRowMeta(deepseekRow, "ok", formatModelCount(deepseekEp.enabled_models.length));
+      } else {
+        updateRowMeta(deepseekRow, "muted", "Disabled");
+      }
+    } else {
+      updateRowMeta(deepseekRow, "muted", "Not set");
+    }
+
+    // 3. Custom Endpoints (exclude only the single promoted DeepSeek endpoint so a second key stays accessible)
+    const promotedId = deepseekEp?.id ?? null;
+    const otherCustomEndpoints =
+      promotedId !== null
+        ? allCustomEndpoints.filter((ep) => ep.id !== promotedId)
+        : allCustomEndpoints;
+    updateCustomRows(otherCustomEndpoints, allCustomEndpoints.length < MAX_CUSTOM_ENDPOINTS);
     ceAddRow.disabled = !canCall || writeBusy;
 
     // 4. General & Advanced

@@ -37,8 +37,8 @@ export interface CustomEndpointsSectionDeps {
 
 export type CustomEndpointsDetailFilter =
   | { kind: "all" }
-  | { kind: "endpoint"; id: string }
-  | { kind: "form" };
+  | { kind: "endpoint"; id: string; promotedPreset?: "deepseek" | null }
+  | { kind: "form"; promotedPreset?: "deepseek" | null };
 
 export interface CustomEndpointsSectionController {
   root: HTMLElement;
@@ -826,21 +826,16 @@ export function createCustomEndpointsSection(
     emptyInlineStatusEl,
   );
   const emptyActions = el("div", "prov-actions");
-  const deepseekQuickBtn = el("button", "btn btn-sm", "DeepSeek");
-  deepseekQuickBtn.type = "button";
   const addEndpointBtn = el("button", "btn btn-primary btn-sm", "Add OpenAI-Compatible Endpoint");
   addEndpointBtn.id = "ce-add-btn";
   addEndpointBtn.type = "button";
-  emptyActions.append(deepseekQuickBtn, addEndpointBtn);
+  emptyActions.append(addEndpointBtn);
   emptyHdr.append(emptyId, emptyActions);
   const listFeedbackEl = el("div", "status-line");
   listFeedbackEl.setAttribute("role", "status");
   listFeedbackEl.hidden = true;
   emptyCard.append(emptyHdr, listFeedbackEl);
 
-  deepseekQuickBtn.addEventListener("click", () => {
-    actions.openAddForm("deepseek");
-  });
   addEndpointBtn.addEventListener("click", () => {
     actions.openAddForm(null);
   });
@@ -871,7 +866,11 @@ export function createCustomEndpointsSection(
     const endpoints = state.snapshot?.config.providers.custom_endpoints ?? [];
     const form = state.customEndpointForm ?? null;
 
-    formCtrl.update(state, form, writeBusy);
+    const promotedPreset =
+      detailFilter.kind === "form" || detailFilter.kind === "endpoint"
+        ? (detailFilter.promotedPreset ?? null)
+        : null;
+    formCtrl.update(state, form, writeBusy, promotedPreset);
 
     const activeIds = new Set(endpoints.map((e) => e.id));
     for (const [id, inst] of endpointCards.entries()) {
@@ -929,7 +928,6 @@ export function createCustomEndpointsSection(
     } else if (endpoints.length === 0 && !form) {
       emptyCard.hidden = false;
       addEndpointBtn.disabled = !canCall || writeBusy;
-      deepseekQuickBtn.disabled = !canCall || writeBusy;
       if (listFb?.text) {
         if (listFb.tone === "err") {
           emptyInlineStatusEl.textContent = "";

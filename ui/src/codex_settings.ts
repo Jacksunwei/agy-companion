@@ -41,14 +41,28 @@ export interface CodexSettingsController {
   destroy: () => void;
 }
 
+const KNOWN_CODEX_PLAN_LABELS: Record<string, string> = {
+  prolite: "Pro Lite",
+  pro_lite: "Pro Lite",
+  plus: "Plus",
+  pro: "Pro",
+  team: "Team",
+  enterprise: "Enterprise",
+};
+
+export function formatCodexPlanLabel(raw: string | null | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  const key = trimmed.toLowerCase();
+  if (KNOWN_CODEX_PLAN_LABELS[key]) return KNOWN_CODEX_PLAN_LABELS[key];
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase();
+}
+
 export function formatCodexStatusBadge(
   planType: string | null | undefined,
   accountHint: string | null | undefined,
 ): string {
-  const rawPlan = (planType ?? "").trim();
-  const plan = rawPlan
-    ? rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1).toLowerCase()
-    : "";
+  const plan = formatCodexPlanLabel(planType);
   const hint = (accountHint ?? "").trim();
   if (plan && hint) return `${plan} \u00b7 ${hint}`;
   if (plan) return plan;

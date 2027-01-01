@@ -16,6 +16,7 @@ export type KnownProviderLogoId =
   | "ollama"
   | "openrouter"
   | "opencode-go"
+  | "deepseek"
   | "custom";
 
 export interface ProviderLogoOptions {
@@ -193,11 +194,13 @@ function matchCustomHint(baseUrl: string | undefined, hint: string | undefined):
   return "custom";
 }
 
-function resolveLogoKey(id: KnownProviderLogoId, options?: ProviderLogoOptions): LogoKey {
+function resolveLogoKey(
+  id: Exclude<KnownProviderLogoId, "antigravity">,
+  options?: ProviderLogoOptions,
+): LogoKey {
   if (id === "codex") return "openai";
   if (id === "opencode-go") return "opencode";
   if (id === "custom") return matchCustomHint(options?.baseUrl, options?.customHint);
-  if (id === "antigravity") return "custom";
   return id;
 }
 

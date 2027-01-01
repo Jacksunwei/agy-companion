@@ -10,9 +10,16 @@ import { el } from "./dom.ts";
 import { isWriteInFlight } from "./state.ts";
 import type { AppState, CustomEndpointDraftState } from "./types.ts";
 
+const PROMOTED_PRESET_IDS = new Set<string>(["deepseek"]);
+
 export interface CustomEndpointFormController {
   root: HTMLElement;
-  update: (state: AppState, form: CustomEndpointDraftState | null, writeBusy: boolean) => void;
+  update: (
+    state: AppState,
+    form: CustomEndpointDraftState | null,
+    writeBusy: boolean,
+    promotedPreset?: string | null,
+  ) => void;
   clearKeyInputDom: () => void;
   focusInitialField: (mode: "add" | "edit") => void;
 }
@@ -32,9 +39,14 @@ export function createCustomEndpointFormCard(deps: {
   let lastFocusKey = "";
   let activeKeyInputEl: HTMLInputElement | null = null;
   let presetBtnMap = new Map<string, HTMLButtonElement>();
+  let lastPromotedPreset: string | null = null;
   let formEls: {
+    hdr: HTMLElement;
     titleEl: HTMLElement;
     presetsRow: HTMLElement;
+    nameField: HTMLElement;
+    urlField: HTMLElement;
+    keyLabel: HTMLElement;
     nameInput: HTMLInputElement;
     urlInput: HTMLInputElement;
     urlHint: HTMLElement;
@@ -56,6 +68,7 @@ export function createCustomEndpointFormCard(deps: {
     state: AppState,
     form: CustomEndpointDraftState,
     writeBusy: boolean,
+    promotedPreset: string | null,
   ): void => {
     if (!formEls) return;
     const canCall =
@@ -69,17 +82,35 @@ export function createCustomEndpointFormCard(deps: {
         ? endpoints.find((e) => e.id === form.editingId)
         : undefined;
     const presets = getCustomEndpointPresets(state);
-    const activePreset = form.preset ? presets.find((p) => p.id === form.preset) ?? null : null;
+    const isPromotedDeepSeek = promotedPreset === "deepseek";
+    const activePreset = form.preset
+      ? presets.find((p) => p.id === form.preset) ?? null
+      : isPromotedDeepSeek
+        ? presets.find((p) => p.id === "deepseek") ?? null
+        : null;
 
+    formCard.classList.toggle("is-promoted-deepseek", isPromotedDeepSeek);
+    formEls.hdr.hidden = isPromotedDeepSeek;
+    formEls.nameField.hidden = isPromotedDeepSeek;
+    formEls.urlField.hidden = isPromotedDeepSeek;
+    formEls.advDetails.hidden = isPromotedDeepSeek;
     formEls.titleEl.textContent =
       form.mode === "edit"
         ? `Edit ${existing?.name ?? form.editingId ?? "Endpoint"}`
         : "Add OpenAI-Compatible Endpoint";
 
-    // Hide quick presets in edit mode where name is locked & baseUrl is untouched.
-    formEls.presetsRow.hidden = form.mode === "edit";
-    if (form.mode !== "edit") {
-      const presetsSig = presets.map((p) => `${p.id}:${p.name}`).join("|");
+    formEls.keyLabel.textContent = isPromotedDeepSeek
+      ? "DeepSeek API key"
+      : "API key (optional for loopback)";
+
+    // Filter out promoted presets (e.g. DeepSeek) from the generic Add preset bar,
+    // and hide the bar completely when in edit/promoted mode or when 0 generic presets remain.
+    const genericPresets = presets.filter((p) => !PROMOTED_PRESET_IDS.has(p.id));
+    const showPresets =
+      form.mode !== "edit" && !isPromotedDeepSeek && genericPresets.length > 0;
+    formEls.presetsRow.hidden = !showPresets;
+    if (showPresets) {
+      const presetsSig = genericPresets.map((p) => `${p.id}:${p.name}`).join("|");
       if (presetsSig !== lastPresetsSig || presetBtnMap.size === 0) {
         lastPresetsSig = presetsSig;
         presetBtnMap = new Map<string, HTMLButtonElement>();
@@ -98,7 +129,7 @@ export function createCustomEndpointFormCard(deps: {
         presetBtnMap.set("__custom__", customPresetBtn);
         presetBtns.push(customPresetBtn);
 
-        for (const preset of presets) {
+        for (const preset of genericPresets) {
           const btn = el("button", "btn btn-sm ce-preset-btn", preset.name);
           btn.type = "button";
           btn.addEventListener("click", () => {
@@ -121,6 +152,10 @@ export function createCustomEndpointFormCard(deps: {
         btn.setAttribute("aria-pressed", String(pressed));
         btn.disabled = presetDisabled;
       }
+    } else if (presetBtnMap.size > 0) {
+      lastPresetsSig = "";
+      presetBtnMap.clear();
+      formEls.presetsRow.replaceChildren();
     }
 
     if (document.activeElement !== formEls.nameInput && formEls.nameInput.value !== form.name) {
@@ -138,8 +173,11 @@ export function createCustomEndpointFormCard(deps: {
       form.mode === "edit" ? "Endpoint name and routing ID are locked after creation" : "";
     formEls.urlInput.disabled = !canCall || writeBusy;
     formEls.keyInput.disabled = !canCall || writeBusy || form.clearApiKey;
-    formEls.keyInput.placeholder =
-      form.mode === "edit" && existing?.api_key_configured
+    formEls.keyInput.placeholder = isPromotedDeepSeek
+      ? form.mode === "edit" && existing?.api_key_configured
+        ? "Paste new DeepSeek API key to replace"
+        : "Paste DeepSeek API key"
+      : form.mode === "edit" && existing?.api_key_configured
         ? "Leave blank to keep stored key, or paste new key"
         : "Optional bearer token (stored in 0600 auth file)";
     if (activePreset?.key_portal_url) {
@@ -231,7 +269,7 @@ export function createCustomEndpointFormCard(deps: {
     nameInput.id = "ce-name";
     nameInput.type = "text";
     nameInput.autocomplete = "off";
-    nameInput.placeholder = "e.g. DeepSeek, LiteLLM, Local Gateway";
+    nameInput.placeholder = "e.g. LiteLLM, vLLM, Local Gateway";
     nameField.append(nameLabel, nameInput);
 
     const urlField = el("div", "ce-field");
@@ -242,7 +280,7 @@ export function createCustomEndpointFormCard(deps: {
     urlInput.type = "url";
     urlInput.autocomplete = "off";
     urlInput.spellcheck = false;
-    urlInput.placeholder = "https://api.deepseek.com/v1 or http://127.0.0.1:4000";
+    urlInput.placeholder = "https://gateway.example.com/v1 or http://127.0.0.1:4000";
     const urlHint = el("div", "ce-hint", BASE_URL_HINT_DEFAULT);
     urlHint.id = "ce-url-hint";
     urlInput.setAttribute("aria-describedby", "ce-url-hint");
@@ -330,8 +368,12 @@ export function createCustomEndpointFormCard(deps: {
     formCard.replaceChildren(hdr, presetsGroup, formEl);
 
     formEls = {
+      hdr,
       titleEl,
       presetsRow: presetsGroup,
+      nameField,
+      urlField,
+      keyLabel,
       nameInput,
       urlInput,
       urlHint,
@@ -352,7 +394,7 @@ export function createCustomEndpointFormCard(deps: {
     const refreshLiveForm = (): void => {
       const state = getState();
       if (state?.customEndpointForm) {
-        syncFormStaticDom(state, state.customEndpointForm, isWriteInFlight(state));
+        syncFormStaticDom(state, state.customEndpointForm, isWriteInFlight(state), lastPromotedPreset);
       }
     };
 
@@ -416,15 +458,19 @@ export function createCustomEndpointFormCard(deps: {
 
   return {
     root: formCard,
-    update: (state, form, writeBusy) => {
+    update: (state, form, writeBusy, promotedPreset = null) => {
+      lastPromotedPreset = promotedPreset;
       if (form) {
-        const key = `${form.mode}:${form.editingId ?? "new"}`;
+        const isPromotedDeepSeek = promotedPreset === "deepseek";
+        const key = `${form.mode}:${form.editingId ?? "new"}:${isPromotedDeepSeek ? "ds" : "std"}`;
         ensureFormMounted(form);
         formCard.hidden = false;
-        syncFormStaticDom(state, form, writeBusy);
+        syncFormStaticDom(state, form, writeBusy, promotedPreset);
         if (lastFocusKey !== key) {
           lastFocusKey = key;
-          if (form.mode === "edit") {
+          if (isPromotedDeepSeek) {
+            formEls?.keyInput.focus();
+          } else if (form.mode === "edit") {
             formEls?.urlInput.focus();
           } else {
             formEls?.nameInput.focus();

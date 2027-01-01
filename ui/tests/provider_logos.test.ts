@@ -11,6 +11,7 @@ const ALL_IDS: readonly KnownProviderLogoId[] = [
   "ollama",
   "openrouter",
   "opencode-go",
+  "deepseek",
   "custom",
 ];
 
@@ -197,6 +198,9 @@ test("uses light-dark ink for monochrome marks and keeps brand colors on colored
 
   const gemini = createProviderLogoSvg("gemini") as unknown as FakeElement;
   assert.equal(gemini.querySelector("path")?.getAttribute("fill"), "#3186FF");
+
+  const deepseek = createProviderLogoSvg("deepseek") as unknown as FakeElement;
+  assert.equal(deepseek.querySelector("path")?.getAttribute("fill"), "#4D6BFE");
 });
 
 test("provider_logos.ts contains zero innerHTML and zero external URLs", () => {
