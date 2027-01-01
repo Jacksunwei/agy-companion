@@ -4,6 +4,17 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2027-01-01
+
+A redesigned **Master → Detail Settings** experience organized into **Subscriptions** and **Pay-as-you-go**, with first-class **DeepSeek** placement and live **DeepSeek account balance** tracking.
+
+### Added
+- **Live DeepSeek account balance in Settings** — Displays your real-time DeepSeek balance (`$12.50` / `¥110.00`) right on the Pay-as-you-go row with a `Topped up` / `Granted` hover tooltip and a 3-column **Balance** strip (`Total`, `Topped up`, `Granted`) in DeepSeek Detail, backed by resilient stale-while-revalidate caching strictly scoped to official `deepseek.com` endpoints.
+
+### Changed
+- **Redesigned Settings Master → Detail layout & Level-1 quotas** — Replaced the long stacked Settings card list with a compact Master → Detail view featuring inline `4px` quota micro-bars on quota-bearing rows (Antigravity, OpenAI Codex, Ollama Cloud, OpenRouter, OpenCode Go), unified **Ollama** (Cloud + Local), dual-theme inline SVG provider logos, and keyboard-friendly Detail views (`Escape` / `Alt+ArrowLeft`).
+- **Subscriptions & Pay-as-you-go organization with first-class DeepSeek** — Grouped Settings cleanly into **Subscriptions** (Antigravity, OpenAI Codex, OpenCode Go, Ollama) and **Pay-as-you-go** (Google AI Studio, OpenRouter, and promoted **DeepSeek** with one-click preset setup and deduplication from Custom Endpoints).
+
 ## [1.3.0] - 2026-12-31
 
 Bring **Custom OpenAI-Compatible Endpoints** and a built-in **DeepSeek** preset into Antigravity — connect any `/chat/completions` API, relay, or keyless localhost gateway alongside built-in providers with live model discovery, configurable session headers, and zero-restart hot-reload.
@@ -360,7 +371,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Jacksunwei/agy-companion/compare/v1.1.0...v1.2.1

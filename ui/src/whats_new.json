@@ -246,5 +246,27 @@
         "detail": "Strips thinking-effort and provider suffixes consistently across all providers and attributes custom endpoints cleanly."
       }
     ]
+  },
+  {
+    "minor": "1.4",
+    "prevLabel": "1.3",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "improved",
+        "title": "Master \u2192 Detail Settings & inline quotas",
+        "detail": "Compact provider overview with inline quota bars, unified Ollama, and full-panel Detail views."
+      },
+      {
+        "kind": "improved",
+        "title": "Subscriptions & Pay-as-you-go groups",
+        "detail": "Separates subscription quotas from API-key providers and promotes DeepSeek to a first-class row."
+      },
+      {
+        "kind": "new",
+        "title": "Live DeepSeek account balance",
+        "detail": "View total, topped-up, and granted DeepSeek balances right in Settings with stale-safe caching."
+      }
+    ]
   }
 ]
