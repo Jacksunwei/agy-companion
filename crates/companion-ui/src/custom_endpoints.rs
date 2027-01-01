@@ -10,8 +10,8 @@ use companion_core::{
     validate_trimmed_ascii_field,
 };
 use companion_providers::{
-    discover_custom_endpoint_models, normalize_custom_openai_base_url_str,
-    test_custom_endpoint_connection,
+    discover_custom_endpoint_models, is_deepseek_official_host,
+    normalize_custom_openai_base_url_str, test_custom_endpoint_connection,
 };
 
 use crate::deepseek_balance::resolve_pollable_deepseek_endpoint;
@@ -430,6 +430,7 @@ impl CompanionUiServer {
         .map_err(|err| err.to_string())?;
 
         if outcome.ok
+            && is_deepseek_official_host(&outcome.normalized_base_url)
             && !matches!(key_patch, Some(ApiKeyPatch::Clear))
             && let Ok(loaded) = self.load_config_and_auth_blocking().await
             && let Some((promoted_ep, stored_key)) = resolve_pollable_deepseek_endpoint(

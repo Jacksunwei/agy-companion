@@ -92,7 +92,7 @@ fn parse_non_negative_decimal(value: Option<&Value>, field: &str) -> Result<f64,
             "DeepSeek balance field '{field}' must be finite and non-negative"
         ));
     }
-    Ok(parsed)
+    Ok(if parsed == 0.0 { 0.0 } else { parsed })
 }
 
 fn parse_currency_code(value: Option<&Value>) -> Result<String, String> {

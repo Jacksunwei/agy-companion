@@ -258,3 +258,105 @@ async fn fetch_from_url_handles_200_401_429_500_and_redacts_secrets() {
 
     handle.abort();
 }
+
+#[test]
+fn normalizes_negative_zero_balance_strings_to_positive_zero() {
+    let body = br#"{
+        "is_available": true,
+        "balance_infos": [{
+            "currency": "USD",
+            "total_balance": "-0.00",
+            "granted_balance": "-0.0",
+            "topped_up_balance": "-0"
+        }]
+    }"#;
+    let snap = parse_deepseek_balance_response(body, "deepseek", 1).expect("parse -0.00");
+    let info = &snap.balance_infos[0];
+    assert_eq!(info.total_balance, 0.0);
+    assert!(info.total_balance.is_sign_positive());
+    assert!(info.granted_balance.is_sign_positive());
+    assert!(info.topped_up_balance.is_sign_positive());
+    let serialized = serde_json::to_string(&snap).expect("serialize");
+    assert!(!serialized.contains("-0.0"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetch_from_url_rejects_oversized_body_and_redirects() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::http::HeaderValue;
+    use axum::response::IntoResponse;
+
+    let followed_redirect = Arc::new(AtomicBool::new(false));
+    let followed_clone = Arc::clone(&followed_redirect);
+
+    let app = Router::new()
+        .route(
+            "/oversized",
+            get(|| async {
+                let pad = "a".repeat(super::MAX_DEEPSEEK_BALANCE_BODY_BYTES + 1024);
+                (StatusCode::OK, format!(r#"{{"pad":"{pad}"}}"#))
+            }),
+        )
+        .route(
+            "/redirect",
+            get(|| async {
+                let mut resp = (StatusCode::FOUND, "").into_response();
+                resp.headers_mut()
+                    .insert(header::LOCATION, HeaderValue::from_static("/target"));
+                resp
+            }),
+        )
+        .route(
+            "/target",
+            get(move || {
+                let followed = Arc::clone(&followed_clone);
+                async move {
+                    followed.store(true, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        r#"{"is_available":true,"balance_infos":[]}"#,
+                    )
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let key = SecretString::new("sk-deepseek-s3-test-key".to_string());
+    let timeout = Duration::from_secs(5);
+
+    let oversized_err = fetch_deepseek_balance_from_url(
+        &format!("http://{addr}/oversized"),
+        &key,
+        "deepseek",
+        timeout,
+    )
+    .await
+    .expect_err("oversized body must be rejected");
+    assert!(oversized_err.contains("exceeded"));
+
+    let redirect_err = fetch_deepseek_balance_from_url(
+        &format!("http://{addr}/redirect"),
+        &key,
+        "deepseek",
+        timeout,
+    )
+    .await
+    .expect_err("302 redirect must be rejected");
+    assert!(redirect_err.contains("302"));
+    assert!(
+        !followed_redirect.load(Ordering::SeqCst),
+        "Policy::none() must never follow redirects"
+    );
+
+    handle.abort();
+}
