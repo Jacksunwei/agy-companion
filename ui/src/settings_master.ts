@@ -130,7 +130,8 @@ function createUtilityIcon(kind: "updates" | "plus"): SVGElement {
 }
 
 function buildQuotaMicroRow(items: ReadonlyArray<QuotaMicroItem>, groupLabel?: string): HTMLElement {
-  const row = el("div", "l1-quota-row");
+  const isEndAligned = !groupLabel && items.length > 0 && items.every((item) => item.pct === null);
+  const row = el("div", isEndAligned ? "l1-quota-row is-end" : "l1-quota-row");
   if (groupLabel) {
     row.append(el("span", "l1-quota-grp", groupLabel));
   }

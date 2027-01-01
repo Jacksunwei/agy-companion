@@ -79,7 +79,7 @@ export function buildDeepSeekMasterQuotaItems(
       tooltipParts.push("Balance unavailable");
     }
     return {
-      label: idx === 0 ? "Bal" : code || "Bal",
+      label: idx === 0 ? "Balance" : code || "Balance",
       pct: null,
       valText: total,
       toneOverride: depleted ? "is-danger" : "",

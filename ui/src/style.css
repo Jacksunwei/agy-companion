@@ -4488,6 +4488,14 @@ legend.field-lbl {
   min-width: 0;
 }
 
+.l1-quota-row.is-end {
+  justify-content: flex-end;
+}
+
+.l1-quota-row.is-end .l1-q-item {
+  flex: none;
+}
+
 .l1-quota-grp {
   font-size: 0.65625rem;
   color: var(--fg-3);

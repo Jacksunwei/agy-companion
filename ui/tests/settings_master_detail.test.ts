@@ -616,7 +616,11 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     const dsRow = root.querySelector('[data-settings-row="deepseek"]')!;
     const dsItems = dsRow.querySelectorAll(".l1-q-item");
     assert.equal(dsItems.length, 2);
-    assert.equal(dsItems[0].querySelector(".l1-q-lbl")?.textContent, "Bal");
+    assert.equal(dsItems[0].querySelector(".l1-q-lbl")?.textContent, "Balance");
+    assert.ok(
+      root.querySelector('[data-settings-row="deepseek"] .l1-quota-row.is-end'),
+      "Barless Balance row should be right-aligned",
+    );
     assert.equal(dsItems[0].querySelector(".l1-q-val")?.textContent, "$12.50");
     assert.equal(dsItems[1].querySelector(".l1-q-val")?.textContent, "\u00a5110.00");
     assert.equal(dsRow.querySelector(".l1-q-track"), null, "Balance telemetry must not render a fake progress bar");
