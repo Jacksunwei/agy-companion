@@ -37,7 +37,7 @@ export interface CustomEndpointsSectionDeps {
 
 export type CustomEndpointsDetailFilter =
   | { kind: "all" }
-  | { kind: "endpoint"; id: string }
+  | { kind: "endpoint"; id: string; promotedPreset?: "deepseek" | null }
   | { kind: "form"; promotedPreset?: "deepseek" | null };
 
 export interface CustomEndpointsSectionController {
@@ -867,7 +867,9 @@ export function createCustomEndpointsSection(
     const form = state.customEndpointForm ?? null;
 
     const promotedPreset =
-      detailFilter.kind === "form" ? (detailFilter.promotedPreset ?? null) : null;
+      detailFilter.kind === "form" || detailFilter.kind === "endpoint"
+        ? (detailFilter.promotedPreset ?? null)
+        : null;
     formCtrl.update(state, form, writeBusy, promotedPreset);
 
     const activeIds = new Set(endpoints.map((e) => e.id));

@@ -237,15 +237,14 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     master.querySelector('[data-settings-row="deepseek"]')!.click();
     assert.equal(view.getActiveRoute().kind, "deepseek");
     assert.equal(master.hidden, true);
-    // Unconfigured DeepSeek opens streamlined setup (no preset bar, DeepSeek API key primary, collapsed Endpoint & advanced)
+    // Unconfigured DeepSeek opens streamlined API-key-only setup (presets, Name, Base URL, and Advanced capabilities all hidden)
     const ceForm = root.querySelector(".ce-form");
     assert.ok(ceForm, "Clicking unconfigured DeepSeek opens streamlined setup form");
     assert.equal(ceForm.querySelector(".ce-presets-row")?.hidden ?? true, true);
     assert.ok(ceForm.textContent.includes("DeepSeek API key"));
-    const dsAdvDetails = ceForm.querySelector("details");
-    assert.ok(dsAdvDetails);
-    assert.equal(dsAdvDetails.open, false);
-    assert.ok(dsAdvDetails.textContent.includes("Endpoint & advanced"));
+    assert.equal(ceForm.querySelector("#ce-name")?.closest(".ce-field")?.hidden, true);
+    assert.equal(ceForm.querySelector("#ce-url")?.closest(".ce-field")?.hidden, true);
+    assert.equal(ceForm.querySelector("details")?.hidden, true);
     const cancelBtn = ceForm
       .querySelectorAll("button")
       .find((b) => b.textContent === "Cancel");
@@ -255,6 +254,22 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(view.getActiveRoute().kind, "master");
     assert.equal(master.hidden, false);
     view.update(makeState({ snapshot: snap }));
+
+    // Configured DeepSeek Edit mode also hides presets, Name, Base URL, and Advanced capabilities
+    master.querySelector('[data-settings-row="deepseek"]')!.click();
+    assert.equal(view.getActiveRoute().kind, "deepseek");
+    const editBtn = root
+      .querySelectorAll('[data-custom-endpoint-id="deepseek"] button')
+      .find((b) => b.textContent === "Edit");
+    assert.ok(editBtn, "Configured DeepSeek card should have an Edit button");
+    editBtn.click();
+    const dsEditForm = root.querySelector(".ce-form")!;
+    assert.equal(dsEditForm.querySelector(".ce-presets-row")?.hidden ?? true, true);
+    assert.equal(dsEditForm.querySelector("#ce-name")?.closest(".ce-field")?.hidden, true);
+    assert.equal(dsEditForm.querySelector("#ce-url")?.closest(".ce-field")?.hidden, true);
+    assert.equal(dsEditForm.querySelector("details")?.hidden, true);
+    dsEditForm.querySelector("#ce-cancel-btn")!.click();
+    root.querySelector('button[data-settings-back="true"]')!.click();
 
     // Ollama unified Level-1 status copy across Cloud & Local / Cloud / Local / Not set
     const ollamaMeta = () =>
@@ -487,6 +502,9 @@ describe("Settings Master -> Detail (Option C v3)", () => {
       if (expectedKind === "custom-add") {
         assert.equal(root.querySelector(".detail-hdr-title")?.textContent, "Add custom endpoint");
         assert.equal(root.querySelector(".ce-presets-row")?.hidden ?? true, true);
+        assert.equal(root.querySelector("#ce-name")?.closest(".ce-field")?.hidden, false);
+        assert.equal(root.querySelector("#ce-url")?.closest(".ce-field")?.hidden, false);
+        assert.equal(root.querySelector(".ce-form details")?.hidden, false);
       }
       if (expectedKind === "advanced") {
         const updatesWrap = root.querySelector(".updates-ctrl-wrap");

@@ -302,7 +302,11 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       if (deepseekEp) {
         const isEditing = editingForm?.editingId === deepseekEp.id;
         setHeaderBrand(isEditing ? `Edit ${deepseekEp.name}` : "DeepSeek", "deepseek");
-        customEndpointsCard.setDetailFilter({ kind: "endpoint", id: deepseekEp.id });
+        customEndpointsCard.setDetailFilter({
+          kind: "endpoint",
+          id: deepseekEp.id,
+          promotedPreset: "deepseek",
+        });
       } else {
         setHeaderBrand("DeepSeek", "deepseek");
         customEndpointsCard.setDetailFilter({ kind: "form", promotedPreset: "deepseek" });

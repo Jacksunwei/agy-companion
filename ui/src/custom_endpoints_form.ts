@@ -40,15 +40,12 @@ export function createCustomEndpointFormCard(deps: {
   let activeKeyInputEl: HTMLInputElement | null = null;
   let presetBtnMap = new Map<string, HTMLButtonElement>();
   let lastPromotedPreset: string | null = null;
-  let lastLayoutMode: "std" | "ds" = "std";
   let formEls: {
     hdr: HTMLElement;
     titleEl: HTMLElement;
     presetsRow: HTMLElement;
-    formEl: HTMLFormElement;
     nameField: HTMLElement;
     urlField: HTMLElement;
-    keyField: HTMLElement;
     keyLabel: HTMLElement;
     nameInput: HTMLInputElement;
     urlInput: HTMLInputElement;
@@ -58,12 +55,6 @@ export function createCustomEndpointFormCard(deps: {
     clearKeyWrap: HTMLElement;
     clearKeyCheckbox: HTMLInputElement;
     advDetails: HTMLDetailsElement;
-    advSummary: HTMLElement;
-    advBody: HTMLElement;
-    echoRow: HTMLElement;
-    effortRow: HTMLElement;
-    sessionField: HTMLElement;
-    actRow: HTMLElement;
     echoCheckbox: HTMLInputElement;
     effortCheckbox: HTMLInputElement;
     sessionHeaderInput: HTMLInputElement;
@@ -91,64 +82,32 @@ export function createCustomEndpointFormCard(deps: {
         ? endpoints.find((e) => e.id === form.editingId)
         : undefined;
     const presets = getCustomEndpointPresets(state);
-    const activePreset = form.preset ? presets.find((p) => p.id === form.preset) ?? null : null;
-    const isStreamlinedDeepSeek =
-      form.mode === "add" && form.preset === "deepseek" && promotedPreset === "deepseek";
+    const isPromotedDeepSeek = promotedPreset === "deepseek";
+    const activePreset = form.preset
+      ? presets.find((p) => p.id === form.preset) ?? null
+      : isPromotedDeepSeek
+        ? presets.find((p) => p.id === "deepseek") ?? null
+        : null;
 
-    formCard.classList.toggle("is-promoted-deepseek", isStreamlinedDeepSeek);
-    formEls.hdr.hidden = isStreamlinedDeepSeek;
+    formCard.classList.toggle("is-promoted-deepseek", isPromotedDeepSeek);
+    formEls.hdr.hidden = isPromotedDeepSeek;
+    formEls.nameField.hidden = isPromotedDeepSeek;
+    formEls.urlField.hidden = isPromotedDeepSeek;
+    formEls.advDetails.hidden = isPromotedDeepSeek;
     formEls.titleEl.textContent =
       form.mode === "edit"
         ? `Edit ${existing?.name ?? form.editingId ?? "Endpoint"}`
         : "Add OpenAI-Compatible Endpoint";
 
-    // Relocate Display name + Base URL inside collapsed disclosure for streamlined DeepSeek setup.
-    const nextLayoutMode: "std" | "ds" = isStreamlinedDeepSeek ? "ds" : "std";
-    if (nextLayoutMode !== lastLayoutMode) {
-      lastLayoutMode = nextLayoutMode;
-      if (isStreamlinedDeepSeek) {
-        formEls.advBody.replaceChildren(
-          formEls.nameField,
-          formEls.urlField,
-          formEls.echoRow,
-          formEls.effortRow,
-          formEls.sessionField,
-        );
-        formEls.formEl.replaceChildren(
-          formEls.keyField,
-          formEls.advDetails,
-          formEls.actRow,
-          formEls.feedbackEl,
-        );
-      } else {
-        formEls.advBody.replaceChildren(
-          formEls.echoRow,
-          formEls.effortRow,
-          formEls.sessionField,
-        );
-        formEls.formEl.replaceChildren(
-          formEls.nameField,
-          formEls.urlField,
-          formEls.keyField,
-          formEls.advDetails,
-          formEls.actRow,
-          formEls.feedbackEl,
-        );
-      }
-    }
-
-    formEls.keyLabel.textContent = isStreamlinedDeepSeek
+    formEls.keyLabel.textContent = isPromotedDeepSeek
       ? "DeepSeek API key"
       : "API key (optional for loopback)";
-    formEls.advSummary.textContent = isStreamlinedDeepSeek
-      ? "Endpoint & advanced"
-      : "Advanced capabilities";
 
     // Filter out promoted presets (e.g. DeepSeek) from the generic Add preset bar,
-    // and hide the bar completely when in edit/streamlined mode or when 0 generic presets remain.
+    // and hide the bar completely when in edit/promoted mode or when 0 generic presets remain.
     const genericPresets = presets.filter((p) => !PROMOTED_PRESET_IDS.has(p.id));
     const showPresets =
-      form.mode !== "edit" && !isStreamlinedDeepSeek && genericPresets.length > 0;
+      form.mode !== "edit" && !isPromotedDeepSeek && genericPresets.length > 0;
     formEls.presetsRow.hidden = !showPresets;
     if (showPresets) {
       const presetsSig = genericPresets.map((p) => `${p.id}:${p.name}`).join("|");
@@ -214,12 +173,13 @@ export function createCustomEndpointFormCard(deps: {
       form.mode === "edit" ? "Endpoint name and routing ID are locked after creation" : "";
     formEls.urlInput.disabled = !canCall || writeBusy;
     formEls.keyInput.disabled = !canCall || writeBusy || form.clearApiKey;
-    formEls.keyInput.placeholder =
-      form.mode === "edit" && existing?.api_key_configured
+    formEls.keyInput.placeholder = isPromotedDeepSeek
+      ? form.mode === "edit" && existing?.api_key_configured
+        ? "Paste new DeepSeek API key to replace"
+        : "Paste DeepSeek API key"
+      : form.mode === "edit" && existing?.api_key_configured
         ? "Leave blank to keep stored key, or paste new key"
-        : isStreamlinedDeepSeek
-          ? "Paste DeepSeek API key"
-          : "Optional bearer token (stored in 0600 auth file)";
+        : "Optional bearer token (stored in 0600 auth file)";
     if (activePreset?.key_portal_url) {
       formEls.keyPortalBtn.hidden = false;
       formEls.keyPortalBtn.title = activePreset.key_portal_url;
@@ -287,7 +247,6 @@ export function createCustomEndpointFormCard(deps: {
     if (formEls && formBuiltKey === key) return;
     formBuiltKey = key;
     lastPresetsSig = "";
-    lastLayoutMode = "std";
     presetBtnMap.clear();
 
     const hdr = el("div", "prov-hdr");
@@ -412,10 +371,8 @@ export function createCustomEndpointFormCard(deps: {
       hdr,
       titleEl,
       presetsRow: presetsGroup,
-      formEl,
       nameField,
       urlField,
-      keyField,
       keyLabel,
       nameInput,
       urlInput,
@@ -425,12 +382,6 @@ export function createCustomEndpointFormCard(deps: {
       clearKeyWrap,
       clearKeyCheckbox,
       advDetails,
-      advSummary,
-      advBody,
-      echoRow,
-      effortRow,
-      sessionField,
-      actRow,
       echoCheckbox,
       effortCheckbox,
       sessionHeaderInput,
@@ -510,15 +461,14 @@ export function createCustomEndpointFormCard(deps: {
     update: (state, form, writeBusy, promotedPreset = null) => {
       lastPromotedPreset = promotedPreset;
       if (form) {
-        const isStreamlinedDeepSeek =
-          form.mode === "add" && form.preset === "deepseek" && promotedPreset === "deepseek";
-        const key = `${form.mode}:${form.editingId ?? "new"}:${isStreamlinedDeepSeek ? "ds" : "std"}`;
+        const isPromotedDeepSeek = promotedPreset === "deepseek";
+        const key = `${form.mode}:${form.editingId ?? "new"}:${isPromotedDeepSeek ? "ds" : "std"}`;
         ensureFormMounted(form);
         formCard.hidden = false;
         syncFormStaticDom(state, form, writeBusy, promotedPreset);
         if (lastFocusKey !== key) {
           lastFocusKey = key;
-          if (isStreamlinedDeepSeek) {
+          if (isPromotedDeepSeek) {
             formEls?.keyInput.focus();
           } else if (form.mode === "edit") {
             formEls?.urlInput.focus();
