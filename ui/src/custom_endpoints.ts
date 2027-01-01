@@ -5,6 +5,7 @@ import {
 } from "./custom_endpoints_actions.ts";
 import { MAX_CUSTOM_ENDPOINTS } from "./custom_endpoints_decoders.ts";
 import { createCustomEndpointFormCard } from "./custom_endpoints_form.ts";
+import { createDeepSeekBalanceView } from "./deepseek_balance.ts";
 import { createIcon, el, type TooltipContent, type TooltipController } from "./dom.ts";
 import { stripPickerProviderSuffix } from "./placeholder_models.ts";
 import { isWriteInFlight } from "./state.ts";
@@ -318,7 +319,8 @@ export function createCustomEndpointsSection(
     manualIdInput.setAttribute("aria-describedby", manualErrorEl.id);
 
     modSec.append(modHdr, fallbackBanner, searchWrap, chipStrip, manualForm, manualErrorEl);
-    card.append(hdr, confirmRow, feedbackEl, modSec);
+    const deepseekBalanceView = createDeepSeekBalanceView();
+    card.append(hdr, confirmRow, feedbackEl, modSec, deepseekBalanceView.root);
 
     let currentEndpoint: RedactedCustomEndpointConfig | null = null;
     let currentCanCall = false;
@@ -730,6 +732,20 @@ export function createCustomEndpointsSection(
 
       renderChips(endpoint, rt, canCall, writeBusy);
 
+      const sidecarHealthy =
+        _state.sidecarStatus !== "session_expired" &&
+        _state.sidecarStatus !== "disconnected";
+      const showDeepSeekBalance =
+        detailFilter.kind === "endpoint" &&
+        detailFilter.promotedPreset === "deepseek" &&
+        endpoint.enabled &&
+        sidecarHealthy;
+      deepseekBalanceView.update(
+        showDeepSeekBalance,
+        _state.snapshot?.deepseek_balance,
+        endpoint.id,
+      );
+
       const showManualForm = rt.addModelOpen;
       manualForm.hidden = !showManualForm;
       if (showManualForm) {
@@ -788,6 +804,7 @@ export function createCustomEndpointsSection(
         return true;
       },
       destroy: () => {
+        deepseekBalanceView.destroy();
         deps.tooltip.hideIfInside(card);
       },
     };

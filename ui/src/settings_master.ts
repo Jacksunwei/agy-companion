@@ -8,6 +8,7 @@ import {
 } from "./catalogs.ts";
 import { formatCodexPlanLabel } from "./codex_settings.ts";
 import { MAX_CUSTOM_ENDPOINTS } from "./custom_endpoints_decoders.ts";
+import { buildDeepSeekMasterQuotaItems } from "./deepseek_balance.ts";
 import {
   createIcon,
   el,
@@ -129,7 +130,8 @@ function createUtilityIcon(kind: "updates" | "plus"): SVGElement {
 }
 
 function buildQuotaMicroRow(items: ReadonlyArray<QuotaMicroItem>, groupLabel?: string): HTMLElement {
-  const row = el("div", "l1-quota-row");
+  const isEndAligned = !groupLabel && items.length > 0 && items.every((item) => item.pct === null);
+  const row = el("div", isEndAligned ? "l1-quota-row is-end" : "l1-quota-row");
   if (groupLabel) {
     row.append(el("span", "l1-quota-grp", groupLabel));
   }
@@ -773,11 +775,19 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
     if (deepseekEp) {
       if (deepseekEp.enabled) {
         updateRowMeta(deepseekRow, "ok", formatModelCount(deepseekEp.enabled_models.length));
+        updateRowQuotaItems(
+          deepseekRow,
+          sidecarHealthy
+            ? buildDeepSeekMasterQuotaItems(snap?.deepseek_balance, deepseekEp.id)
+            : [],
+        );
       } else {
         updateRowMeta(deepseekRow, "muted", "Disabled");
+        updateRowQuotaItems(deepseekRow, []);
       }
     } else {
       updateRowMeta(deepseekRow, "muted", "Not set");
+      updateRowQuotaItems(deepseekRow, []);
     }
 
     // 3. Custom Endpoints (exclude only the single promoted DeepSeek endpoint so a second key stays accessible)

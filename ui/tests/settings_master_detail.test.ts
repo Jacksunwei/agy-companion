@@ -579,4 +579,110 @@ describe("Settings Master -> Detail (Option C v3)", () => {
 
     tooltip.destroy();
   });
+
+  it("renders DeepSeek account balance on Level 1 and Level 2 with USD/CNY formatting, danger tone, tooltips, stale error note, and hides when disconnected/disabled", () => {
+    const { root, view, tooltip } = createSettingsHarness(env);
+    const snap = buildRichSnapshot();
+    const balanceSnap: SettingsSnapshot = {
+      ...snap,
+      deepseek_balance: {
+        snapshot: {
+          endpoint_id: "deepseek",
+          is_available: true,
+          balance_infos: [
+            {
+              currency: "USD",
+              total_balance: 12.5,
+              granted_balance: 2.5,
+              topped_up_balance: 10.0,
+            },
+            {
+              currency: "CNY",
+              total_balance: 110,
+              granted_balance: 10,
+              topped_up_balance: 100,
+            },
+          ],
+          fetched_at_ms: 1_760_000_000_000,
+        },
+        last_error: "HTTP 429 rate limited",
+        fetched_at_ms: 1_760_000_000_000,
+        last_attempt_at_ms: 1_760_000_000_000,
+        refreshing: false,
+      },
+    };
+
+    view.update(makeState({ snapshot: balanceSnap }));
+    const dsRow = root.querySelector('[data-settings-row="deepseek"]')!;
+    const dsItems = dsRow.querySelectorAll(".l1-q-item");
+    assert.equal(dsItems.length, 2);
+    assert.equal(dsItems[0].querySelector(".l1-q-lbl")?.textContent, "Balance");
+    assert.ok(
+      root.querySelector('[data-settings-row="deepseek"] .l1-quota-row.is-end'),
+      "Barless Balance row should be right-aligned",
+    );
+    assert.equal(dsItems[0].querySelector(".l1-q-val")?.textContent, "$12.50");
+    assert.equal(dsItems[1].querySelector(".l1-q-val")?.textContent, "\u00a5110.00");
+    assert.equal(dsRow.querySelector(".l1-q-track"), null, "Balance telemetry must not render a fake progress bar");
+    assert.equal(dsItems[0].classList.contains("is-danger"), false);
+    const tip = dsItems[0].getAttribute("title") ?? "";
+    assert.ok(tip.includes("Topped up") && tip.includes("Granted"), `Expected breakdown tooltip, got ${tip}`);
+
+    // Level-2 DeepSeek Detail card renders compact Balance strip + stale error note
+    dsRow.click();
+    const balanceStrip = root.querySelector('[data-deepseek-balance="true"]')!;
+    assert.equal(balanceStrip.hidden, false);
+    assert.ok(balanceStrip.textContent.includes("Total"));
+    assert.ok(balanceStrip.textContent.includes("Topped up"));
+    assert.ok(balanceStrip.textContent.includes("Granted"));
+    assert.ok(balanceStrip.textContent.includes("$12.50"));
+    assert.ok(balanceStrip.textContent.includes("HTTP 429 rate limited"));
+    root.querySelector('button[data-settings-back="true"]')!.click();
+
+    // Unavailable balance renders red danger tone on Level 1
+    view.update(
+      makeState({
+        snapshot: {
+          ...balanceSnap,
+          deepseek_balance: {
+            ...balanceSnap.deepseek_balance!,
+            snapshot: {
+              ...balanceSnap.deepseek_balance!.snapshot!,
+              is_available: false,
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(dsRow.querySelectorAll(".l1-q-item")[0].classList.contains("is-danger"), true);
+
+    // Disconnected sidecar hides Level-1 telemetry and Level-2 strip
+    view.update(makeState({ sidecarStatus: "disconnected", snapshot: balanceSnap }));
+    assert.equal(dsRow.querySelectorAll(".l1-q-item").length, 0);
+    dsRow.click();
+    assert.equal(root.querySelector('[data-deepseek-balance="true"]')?.hidden, true);
+    root.querySelector('button[data-settings-back="true"]')!.click();
+
+    // Disabled endpoint hides Level-1 balance telemetry
+    view.update(
+      makeState({
+        snapshot: {
+          ...balanceSnap,
+          config: {
+            ...balanceSnap.config,
+            providers: {
+              ...balanceSnap.config.providers,
+              custom_endpoints: balanceSnap.config.providers.custom_endpoints!.map((e) => ({
+                ...e,
+                enabled: false,
+              })),
+            },
+          },
+        },
+      }),
+    );
+    assert.equal(dsRow.querySelectorAll(".l1-q-item").length, 0);
+
+    tooltip.destroy();
+  });
 });

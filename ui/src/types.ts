@@ -571,6 +571,28 @@ export interface SessionUsage {
   last_persisted_at_utc?: string | null;
 }
 
+export interface DeepSeekCurrencyBalance {
+  currency: string;
+  total_balance: number;
+  granted_balance: number;
+  topped_up_balance: number;
+}
+
+export interface DeepSeekBalanceSnapshot {
+  endpoint_id: string;
+  is_available: boolean;
+  balance_infos: DeepSeekCurrencyBalance[];
+  fetched_at_ms: number;
+}
+
+export interface DeepSeekBalanceStatus {
+  snapshot?: DeepSeekBalanceSnapshot | null;
+  last_error?: string | null;
+  fetched_at_ms?: number | null;
+  last_attempt_at_ms?: number | null;
+  refreshing: boolean;
+}
+
 export interface SettingsSnapshot {
   config: RedactedConfig;
   binary_version: string;
@@ -588,6 +610,7 @@ export interface SettingsSnapshot {
   ollama_balance?: OllamaBalanceStatus | null;
   openrouter_key_status?: OpenRouterKeyStatusSnapshot | null;
   opencode_go_usage?: OpenCodeGoUsageSnapshot | null;
+  deepseek_balance?: DeepSeekBalanceStatus | null;
   antigravity_subscription: AntigravitySubscription | null;
   antigravity_subscription_state?: AntigravitySubscriptionState | null;
   platform: HostPlatform;

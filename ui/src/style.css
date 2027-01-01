@@ -4488,6 +4488,14 @@ legend.field-lbl {
   min-width: 0;
 }
 
+.l1-quota-row.is-end {
+  justify-content: flex-end;
+}
+
+.l1-quota-row.is-end .l1-q-item {
+  flex: none;
+}
+
 .l1-quota-grp {
   font-size: 0.65625rem;
   color: var(--fg-3);
@@ -4700,6 +4708,10 @@ details.adv-details.is-detail-flat > .adv-body {
 .provider-stack.is-single-provider-detail > .ce-stack > .ce-endpoint-card > .prov-hdr > .prov-id > .prov-title,
 .provider-stack.is-single-provider-detail > .ce-stack > .ce-form-card > .prov-hdr {
   display: none;
+}
+
+.ds-balance-grid + .ds-balance-grid {
+  margin-top: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

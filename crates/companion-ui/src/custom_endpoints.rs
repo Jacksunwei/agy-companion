@@ -10,10 +10,11 @@ use companion_core::{
     validate_trimmed_ascii_field,
 };
 use companion_providers::{
-    discover_custom_endpoint_models, normalize_custom_openai_base_url_str,
-    test_custom_endpoint_connection,
+    discover_custom_endpoint_models, is_deepseek_official_host,
+    normalize_custom_openai_base_url_str, test_custom_endpoint_connection,
 };
 
+use crate::deepseek_balance::resolve_pollable_deepseek_endpoint;
 use crate::server::{CompanionUiServer, LoadedCodexAuth, LoadedConfigAndAuth};
 use crate::tools::MAX_TEST_CONNECTION_TIMEOUT_SECS;
 use crate::types::{
@@ -173,6 +174,7 @@ impl CompanionUiServer {
         let write_guard = self.config_write_lock.lock().await;
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
+        let saved_id = clean_id.clone();
         let save_outcome =
             tokio::task::spawn_blocking(move || -> Result<LoadedConfigAndAuth, String> {
                 let mut cfg =
@@ -244,6 +246,11 @@ impl CompanionUiServer {
         drop(write_guard);
 
         let loaded = save_outcome??;
+        if resolve_pollable_deepseek_endpoint(&loaded.cfg, loaded.custom_endpoints_creds.as_ref())
+            .is_some_and(|(ep, _)| ep.id == saved_id)
+        {
+            self.deepseek_balance.reset_cooldown();
+        }
         Ok(self
             .build_snapshot_with_session_full(
                 &loaded.cfg,
@@ -406,8 +413,9 @@ impl CompanionUiServer {
         let trimmed_base_url =
             validate_trimmed_ascii_field(&args.base_url, "custom_endpoints.base_url")
                 .map_err(|err| err.to_string())?;
+        let key_patch = args.api_key;
         let (effective_id, effective_key) = self
-            .resolve_transient_or_stored_custom_key(args.id.as_deref(), args.api_key)
+            .resolve_transient_or_stored_custom_key(args.id.as_deref(), key_patch.clone())
             .await?;
         let timeout = self.custom_probe_timeout(args.timeout_secs);
         let outcome = test_custom_endpoint_connection(
@@ -420,6 +428,22 @@ impl CompanionUiServer {
         )
         .await
         .map_err(|err| err.to_string())?;
+
+        if outcome.ok
+            && is_deepseek_official_host(&outcome.normalized_base_url)
+            && !matches!(key_patch, Some(ApiKeyPatch::Clear))
+            && let Ok(loaded) = self.load_config_and_auth_blocking().await
+            && let Some((promoted_ep, stored_key)) = resolve_pollable_deepseek_endpoint(
+                &loaded.cfg,
+                loaded.custom_endpoints_creds.as_ref(),
+            )
+            && promoted_ep.id == effective_id
+            && effective_key
+                .as_ref()
+                .is_some_and(|tested| tested.expose() == stored_key.expose())
+        {
+            self.poll_deepseek_balance_force().await;
+        }
 
         Ok(TestCustomEndpointResult {
             ok: outcome.ok,

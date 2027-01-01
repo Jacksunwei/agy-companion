@@ -22,6 +22,7 @@ import {
 import { formatCaughtError } from "../src/decoder_primitives.ts";
 import {
   normalizeHostPlatform,
+  parseDeepSeekBalanceStatus,
   parseGetOllamaLocalModelsResult,
   parseGetOpenRouterKeyResult,
   parseGetOpenRouterModelsResult,
@@ -1553,5 +1554,50 @@ describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
     assert.deepEqual(validateOllamaLocalNumCtx("32768"), { ok: true, value: 32_768 });
     assert.equal(validateOllamaLocalNumCtx("256").ok, false);
     assert.equal(validateOllamaLocalNumCtx("abc").ok, false);
+  });
+
+  it("parses deepseek_balance status with USD/CNY currencies, fails closed on invalid balances, and passes through parseSettingsSnapshot", () => {
+    const raw = {
+      snapshot: {
+        endpoint_id: "deepseek",
+        is_available: true,
+        balance_infos: [
+          {
+            currency: "USD",
+            total_balance: 12.5,
+            granted_balance: 2.5,
+            topped_up_balance: 10.0,
+          },
+          {
+            currency: "cny",
+            total_balance: 110,
+            granted_balance: 0,
+            topped_up_balance: 110,
+          },
+        ],
+        fetched_at_ms: 1_760_000_000_000,
+      },
+      last_error: null,
+      fetched_at_ms: 1_760_000_000_000,
+      last_attempt_at_ms: 1_760_000_000_000,
+      refreshing: false,
+    };
+    const parsed = parseDeepSeekBalanceStatus(raw);
+    assert.ok(parsed !== null);
+    assert.equal(parsed.snapshot?.endpoint_id, "deepseek");
+    assert.equal(parsed.snapshot?.is_available, true);
+    assert.equal(parsed.snapshot?.balance_infos.length, 2);
+    assert.equal(parsed.snapshot?.balance_infos[1].currency, "CNY");
+
+    // Fails closed on negative / non-finite balances or malformed envelope
+    assert.equal(parseDeepSeekBalanceStatus({ ...raw, snapshot: { ...raw.snapshot, balance_infos: [{ currency: "USD", total_balance: -1, granted_balance: 0, topped_up_balance: 0 }] } })?.snapshot?.balance_infos.length ?? 0, 0);
+    assert.equal(parseDeepSeekBalanceStatus({ ...raw, snapshot: { ...raw.snapshot, endpoint_id: "" } })?.snapshot ?? null, null);
+    assert.equal(parseDeepSeekBalanceStatus("bad"), null);
+
+    // Passes through parseSettingsSnapshot
+    const active = cloneJson(loadFixture("settings_snapshot_active.json")) as Record<string, unknown>;
+    const snap = parseSettingsSnapshot({ ...active, deepseek_balance: raw });
+    assert.ok(snap !== null);
+    assert.equal(snap.deepseek_balance?.snapshot?.balance_infos[0].total_balance, 12.5);
   });
 });

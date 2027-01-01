@@ -31,14 +31,13 @@ use companion_core::{
 #[cfg(feature = "sqlite")]
 use companion_providers::CodexProvider;
 use companion_providers::{
-    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LocalOllamaCatalogCache, LoopbackProxyClient,
-    OpenCodeGoUsageCache, OpenRouterCatalogCache, evaluate_health,
+    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, DeepSeekBalanceSnapshot, LocalOllamaCatalogCache,
+    LoopbackProxyClient, OpenCodeGoUsageCache, OpenRouterCatalogCache, evaluate_health,
 };
 
+use crate::swr_quota::SwrQuotaSlot;
 #[cfg(feature = "sqlite")]
-use crate::swr_quota::{
-    SwrQuotaL2Record, SwrQuotaSlot, compute_binding_fingerprint, normalize_binding_base_url,
-};
+use crate::swr_quota::{SwrQuotaL2Record, compute_binding_fingerprint, normalize_binding_base_url};
 use crate::types::{
     AccountPlanStatus, HostSurface, OllamaBalanceStatus, OpenRouterKeyStatusSnapshot,
     SettingsSnapshot, UiError, UiServerOptions, builtin_custom_endpoint_preset_dtos,
@@ -130,6 +129,7 @@ pub struct CompanionUiServer {
     pub(crate) codex_quota_fallback: Arc<Mutex<LastKnownCodexQuota>>,
     #[cfg(feature = "sqlite")]
     pub(crate) ollama_balance: Arc<SwrQuotaSlot<OllamaBalanceSnapshot>>,
+    pub(crate) deepseek_balance: Arc<SwrQuotaSlot<DeepSeekBalanceSnapshot>>,
     pub(crate) local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     pub(crate) opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
     #[cfg(feature = "sqlite")]
@@ -198,6 +198,7 @@ impl CompanionUiServer {
             codex_quota_fallback: Arc::new(Mutex::new(LastKnownCodexQuota::default())),
             #[cfg(feature = "sqlite")]
             ollama_balance: Arc::new(SwrQuotaSlot::new()),
+            deepseek_balance: Arc::new(SwrQuotaSlot::new()),
             local_ollama_catalog,
             opencode_go_usage_cache: Arc::new(OpenCodeGoUsageCache::new()),
             #[cfg(feature = "sqlite")]
@@ -874,6 +875,7 @@ impl CompanionUiServer {
         let ocgo_snap = self.opencode_go_usage_cache.snapshot();
         let opencode_go_usage =
             (ocgo_snap.usage.is_some() || ocgo_snap.last_failed).then_some(ocgo_snap);
+        let deepseek_balance = self.read_deepseek_balance(cfg, custom_endpoints_creds);
 
         SettingsSnapshot {
             config: cfg.redacted_with_all_auth_and_custom(
@@ -900,6 +902,7 @@ impl CompanionUiServer {
             ollama_balance,
             openrouter_key_status,
             opencode_go_usage,
+            deepseek_balance,
             platform: HostPlatform::current(),
             host_surface: HostSurface::DesktopSidecar,
             account_plan,
