@@ -141,9 +141,10 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(master.hidden, false);
     assert.equal(view.getActiveRoute().kind, "master");
 
-    // Verify exact 4-section grouping & order: Subscriptions -> API Keys -> Custom Endpoints -> General & Advanced
+    // Verify exact 5-section grouping & order: Antigravity -> Subscriptions -> API Keys -> Custom Endpoints -> General & Advanced
     const kickers = master.querySelectorAll("h2.sec-kicker").map((h) => h.textContent);
     assert.deepEqual(kickers, [
+      "Antigravity",
       "Subscriptions",
       "API Keys",
       "Custom Endpoints",
@@ -155,7 +156,8 @@ describe("Settings Master -> Detail (Option C v3)", () => {
         .find((s) => s.querySelector("h2.sec-kicker")?.textContent === title)!;
       return sec.querySelectorAll("[data-settings-row]").map((r) => r.getAttribute("data-settings-row"));
     };
-    assert.deepEqual(sectionRows("Subscriptions"), ["antigravity", "codex", "opencode-go", "ollama"]);
+    assert.deepEqual(sectionRows("Antigravity"), ["antigravity"]);
+    assert.deepEqual(sectionRows("Subscriptions"), ["codex", "opencode-go", "ollama"]);
     assert.deepEqual(sectionRows("API Keys"), ["gemini", "openrouter", "deepseek"]);
     assert.deepEqual(sectionRows("Custom Endpoints"), ["custom-add"]);
     assert.deepEqual(sectionRows("General & Advanced"), ["auto-check-updates", "advanced"]);

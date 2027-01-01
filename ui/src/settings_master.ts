@@ -375,13 +375,12 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   const root = el("div", "master-body");
   root.setAttribute("data-settings-view", "master");
 
-  // 1. Subscriptions (Antigravity static card + OpenAI Codex + OpenCode Go + Ollama)
-  const subSec = el("section", "master-sec");
-  subSec.append(el("h2", "sec-kicker", "Subscriptions"));
-  const subGroup = el("div", "list-group");
-
+  // 1. Antigravity (built-in static read-only Level-1 summary section)
+  const agSec = el("section", "master-sec");
+  agSec.hidden = true;
+  agSec.append(el("h2", "sec-kicker", "Antigravity"));
+  const agGroup = el("div", "list-group");
   const agCard = el("div", "list-row is-static");
-  agCard.hidden = true;
   agCard.dataset.settingsRow = "antigravity";
   agCard.setAttribute("data-provider", "antigravity");
   const agIc = el("span", "row-icon ic-ag");
@@ -397,6 +396,13 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   agNoteEl.hidden = true;
   agMain.append(agTopLine, agQuotaStack, agNoteEl);
   agCard.append(agIc, agMain);
+  agGroup.append(agCard);
+  agSec.append(agGroup);
+
+  // 2. Subscriptions (OpenAI Codex + OpenCode Go + Ollama)
+  const subSec = el("section", "master-sec");
+  subSec.append(el("h2", "sec-kicker", "Subscriptions"));
+  const subGroup = el("div", "list-group");
 
   const codexRow = createProviderMasterRow("codex", "OpenAI Codex", "codex", () => {
     deps.onNavigate({ kind: "codex" });
@@ -408,10 +414,10 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
     deps.onNavigate({ kind: "ollama" });
   });
 
-  subGroup.append(agCard, codexRow.button, openCodeGoRow.button, ollamaRow.button);
+  subGroup.append(codexRow.button, openCodeGoRow.button, ollamaRow.button);
   subSec.append(subGroup);
 
-  // 2. API Keys (Google AI Studio + OpenRouter + promoted DeepSeek)
+  // 3. API Keys (Google AI Studio + OpenRouter + promoted DeepSeek)
   const apiKeysSec = el("section", "master-sec");
   apiKeysSec.append(el("h2", "sec-kicker", "API Keys"));
   const apiKeysGroup = el("div", "list-group");
@@ -502,7 +508,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
   advGroup.append(updRow, advRow);
   advSec.append(advGroup);
 
-  root.append(subSec, apiKeysSec, ceSec, advSec);
+  root.append(agSec, subSec, apiKeysSec, ceSec, advSec);
 
   let lastAgQuotaSig = "";
   let lastCustomSig = "";
@@ -573,11 +579,11 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
       state.sidecarStatus !== "session_expired" &&
       state.sidecarStatus !== "disconnected";
 
-    // 1. Antigravity (static Level-1 row inside Subscriptions)
+    // 1. Antigravity (static Level-1 top section)
     const agSub = snap?.antigravity_subscription ?? null;
     const agState = sidecarHealthy ? snap?.antigravity_subscription_state ?? null : null;
     if (agSub) {
-      agCard.hidden = false;
+      agSec.hidden = false;
       const badge = formatAntigravityStatusBadge(agSub);
       agMetaEl.className = "row-status-meta row-status-meta-ag num";
       agMetaEl.textContent = badge;
@@ -601,7 +607,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
         }
       }
     } else if (agState === "loading" || agState === "unavailable") {
-      agCard.hidden = false;
+      agSec.hidden = false;
       agMetaEl.className = "row-status-meta row-status-meta-ag is-muted";
       agMetaEl.textContent = agState === "loading" ? "Loading\u2026" : "Unavailable";
       agMetaEl.removeAttribute("title");
@@ -615,7 +621,7 @@ export function createSettingsMasterView(deps: SettingsMasterDeps): SettingsMast
         agCard.classList.remove("has-quota");
       }
     } else {
-      agCard.hidden = true;
+      agSec.hidden = true;
     }
 
     // 2a. Google AI Studio (clean single-line, zero placeholder bars)

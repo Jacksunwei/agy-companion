@@ -25,7 +25,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
 
     // Unconfigured: "Not set", Get API key visible, Test/Replace/Clear hidden, inline key-row open, Enabled models hidden
     view.update(makeState({ snapshot: offline }));
-    assert.equal(root.querySelector("h2.sec-kicker")?.textContent, "Subscriptions");
+    assert.equal(root.querySelector("h2.sec-kicker")?.textContent, "Antigravity");
     root.querySelector('[data-settings-row="gemini"]')!.click();
     const geminiCard = root.querySelector('[data-provider="gemini"]')!;
     assert.equal(geminiCard.getAttribute("aria-label"), null);
