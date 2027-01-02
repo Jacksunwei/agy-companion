@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { formatCodexPlanLabel } from "../src/codex_settings.ts";
 import {
@@ -684,5 +685,36 @@ describe("Settings Master -> Detail (Option C v3)", () => {
     assert.equal(dsRow.querySelectorAll(".l1-q-item").length, 0);
 
     tooltip.destroy();
+  });
+
+  it("neutralizes .detail-sticky-hdr negative top margin and adds a top border when .banner-slot is non-empty in style.css", () => {
+    const css = fs.readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+    const baseMatch = css.match(/\.detail-sticky-hdr\s*\{([^}]*)\}/);
+    assert.ok(baseMatch, "Expected base .detail-sticky-hdr rule in style.css");
+    assert.match(baseMatch[1], /position:\s*sticky;/);
+    assert.match(baseMatch[1], /top:\s*0;/);
+
+    const bannerOverrideRe =
+      /\.banner-slot:not\(:empty\)\s*~\s*\.settings-panel\s+\.detail-sticky-hdr\s*\{([^}]*)\}/;
+    const overrideMatch = css.match(bannerOverrideRe);
+    assert.ok(
+      overrideMatch,
+      "Expected .banner-slot:not(:empty) ~ .settings-panel .detail-sticky-hdr rule in style.css",
+    );
+    assert.match(overrideMatch[1], /margin-top:\s*0;/);
+    assert.match(overrideMatch[1], /border-top:\s*1px\s+solid\s+var\(--line\);/);
+    assert.doesNotMatch(
+      overrideMatch[1],
+      /(^|[;\s])margin\s*:/,
+      "Override must only reset margin-top so responsive negative horizontal margins stay intact",
+    );
+
+    const wideContainerIdx = css.indexOf("@container companion (min-width: 601px)");
+    const detailStickyInWideIdx = css.indexOf(".detail-sticky-hdr", wideContainerIdx);
+    const overrideIdx = css.search(bannerOverrideRe);
+    assert.ok(
+      overrideIdx > detailStickyInWideIdx,
+      "Banner override must appear after responsive @container .detail-sticky-hdr rules",
+    );
   });
 });
