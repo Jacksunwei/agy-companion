@@ -1253,6 +1253,8 @@ impl CompanionUiServer {
         let agy_summaries_dbs = self.options.agy_summaries_dbs.clone();
         #[cfg(feature = "sqlite")]
         let agy_summaries_cache = std::sync::Arc::clone(&self.agy_summaries_cache);
+        #[cfg(feature = "sqlite")]
+        let agy_summaries_clock = std::sync::Arc::clone(&self.agy_summaries_clock);
         #[cfg(all(feature = "sqlite", test))]
         let ttl = self
             .options
@@ -1273,13 +1275,14 @@ impl CompanionUiServer {
                     );
                 }
 
+                let now = agy_summaries_clock.mono_now();
                 let cached_map = {
                     let guard = agy_summaries_cache
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard
                         .as_ref()
-                        .filter(|entry| entry.fetched_at.elapsed() < ttl)
+                        .filter(|entry| now.saturating_sub(entry.fetched_at) < ttl)
                         .map(|entry| entry.by_conv.clone())
                 };
                 let resolved_map = match cached_map {
@@ -1292,7 +1295,7 @@ impl CompanionUiServer {
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         *guard = Some(crate::server::CachedAgySummaries {
-                            fetched_at: std::time::Instant::now(),
+                            fetched_at: agy_summaries_clock.mono_now(),
                             by_conv: fresh.clone(),
                         });
                         fresh

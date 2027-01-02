@@ -50,6 +50,16 @@ impl Drop for CheckingGuard<'_> {
     }
 }
 
+#[cfg(test)]
+struct TriggerDoneGuard<'a>(&'a UpdateManager);
+
+#[cfg(test)]
+impl Drop for TriggerDoneGuard<'_> {
+    fn drop(&mut self) {
+        self.0.notify_trigger_done();
+    }
+}
+
 impl UpdateManager {
     /// Non-blocking, lock-free O(1) wakeup signal for the background scheduler loop.
     pub fn nudge_if_due(&self, trigger: CheckTrigger) {
@@ -75,6 +85,9 @@ impl UpdateManager {
     /// so `spawn_background_loop`'s `tokio::select!` owns the sleep and manual checks can
     /// preempt without blocking.
     async fn drive_trigger(&self, trigger: CheckTrigger) {
+        #[cfg(test)]
+        let _trigger_done_guard = TriggerDoneGuard(self);
+
         if self.auto_check_disabled_by_env() {
             return;
         }

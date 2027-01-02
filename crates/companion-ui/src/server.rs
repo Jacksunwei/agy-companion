@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(feature = "sqlite")]
-use std::time::Instant;
 
 #[cfg(feature = "sqlite")]
 use companion_core::codex_quota::CodexQuotaStore;
@@ -106,7 +104,7 @@ pub(crate) struct LastKnownCodexQuota {
 
 #[cfg(feature = "sqlite")]
 pub(crate) struct CachedAgySummaries {
-    pub(crate) fetched_at: Instant,
+    pub(crate) fetched_at: Duration,
     pub(crate) by_conv: HashMap<String, String>,
 }
 
@@ -134,6 +132,8 @@ pub struct CompanionUiServer {
     pub(crate) opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
     #[cfg(feature = "sqlite")]
     pub(crate) agy_summaries_cache: Arc<Mutex<Option<CachedAgySummaries>>>,
+    #[cfg(feature = "sqlite")]
+    pub(crate) agy_summaries_clock: Arc<dyn companion_core::Clock>,
     pub(crate) options: UiServerOptions,
 }
 
@@ -180,6 +180,15 @@ impl CompanionUiServer {
             .clone()
             .unwrap_or_else(|| Arc::new(LocalOllamaCatalogCache::default()));
 
+        #[cfg(all(feature = "sqlite", test))]
+        let agy_summaries_clock: Arc<dyn companion_core::Clock> = options
+            .agy_summaries_clock_override
+            .clone()
+            .unwrap_or_else(|| Arc::new(companion_core::SystemClock::new()));
+        #[cfg(all(feature = "sqlite", not(test)))]
+        let agy_summaries_clock: Arc<dyn companion_core::Clock> =
+            Arc::new(companion_core::SystemClock::new());
+
         Ok(Self {
             config_path,
             auth_store,
@@ -203,6 +212,8 @@ impl CompanionUiServer {
             opencode_go_usage_cache: Arc::new(OpenCodeGoUsageCache::new()),
             #[cfg(feature = "sqlite")]
             agy_summaries_cache: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "sqlite")]
+            agy_summaries_clock,
             options,
         })
     }

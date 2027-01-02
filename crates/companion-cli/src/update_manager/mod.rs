@@ -287,6 +287,8 @@ pub struct UpdateManager {
     cached_config_auto_check_enabled: AtomicBool,
     checking: AtomicBool,
     local_upgrade_waiter_active: AtomicBool,
+    #[cfg(test)]
+    trigger_done_tx: tokio::sync::watch::Sender<u64>,
 }
 
 impl UpdateManager {
@@ -372,7 +374,21 @@ impl UpdateManager {
             cached_config_auto_check_enabled: AtomicBool::new(initial_config_auto_check),
             checking: AtomicBool::new(false),
             local_upgrade_waiter_active: AtomicBool::new(false),
+            #[cfg(test)]
+            trigger_done_tx: tokio::sync::watch::channel(0u64).0,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn subscribe_trigger_done(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.trigger_done_tx.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(super) fn notify_trigger_done(&self) {
+        self.trigger_done_tx.send_modify(|seq| {
+            *seq = seq.wrapping_add(1);
+        });
     }
 
     fn state_path(&self) -> PathBuf {
