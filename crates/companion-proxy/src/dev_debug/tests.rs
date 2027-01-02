@@ -1144,11 +1144,18 @@ async fn early_error_capture_records_unauthenticated_and_upstream_transport_fail
     .save_secure(&debug_config_path)
     .unwrap();
 
+    // Keep the listener bound for the duration of the test so parallel tests cannot reuse
+    // this ephemeral port; accept and immediately drop each socket with no response bytes
+    // to trigger a deterministic upstream transport error (503).
     let closed_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
         .await
         .unwrap();
     let closed_addr = closed_listener.local_addr().unwrap();
-    drop(closed_listener);
+    let drop_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = closed_listener.accept().await {
+            drop(stream);
+        }
+    });
 
     let mut cfg = Config::default();
     cfg.providers.gemini.base_url = format!("http://{closed_addr}");
@@ -1191,6 +1198,7 @@ async fn early_error_capture_records_unauthenticated_and_upstream_transport_fail
         .body(Body::from(r#"{"contents":[]}"#))
         .unwrap();
     let resp_conn = router.oneshot(req_conn_err).await.unwrap();
+    drop_task.abort();
     assert_eq!(resp_conn.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     state.shutdown_debug(Duration::from_secs(2)).await;

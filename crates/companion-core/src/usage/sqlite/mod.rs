@@ -22,8 +22,55 @@ use crate::fs_safe::{self, FsError, OpenRegularMode};
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const SQLITE_INIT_BUSY_RETRIES: u32 = 16;
-const SIDECAR_TIGHTEN_MAX_ATTEMPTS: usize = 3;
+const SIDECAR_TIGHTEN_MAX_ATTEMPTS: usize = 6;
 const SIDECAR_TIGHTEN_RETRY_DELAY: Duration = Duration::from_millis(5);
+
+fn is_transient_sidecar_io_error_with_platform(source: &std::io::Error, is_windows: bool) -> bool {
+    source.kind() == std::io::ErrorKind::NotFound
+        || (is_windows && matches!(source.raw_os_error(), Some(5 | 32)))
+}
+
+fn validate_sidecar_with_retry_inner<F, S>(
+    path: &Path,
+    mut inspect_fn: F,
+    mut sleep_fn: S,
+    is_windows: bool,
+) -> Result<(), CoreError>
+where
+    F: FnMut(&Path, Option<u64>) -> Result<Option<fs::Metadata>, FsError>,
+    S: FnMut(Duration),
+{
+    for attempt in 1..=SIDECAR_TIGHTEN_MAX_ATTEMPTS {
+        match inspect_fn(path, None) {
+            Ok(_) => return Ok(()),
+            Err(FsError::ConcurrentModification { .. })
+                if attempt < SIDECAR_TIGHTEN_MAX_ATTEMPTS =>
+            {
+                sleep_fn(SIDECAR_TIGHTEN_RETRY_DELAY * u32::try_from(attempt).unwrap_or(1));
+            }
+            Err(FsError::Io { ref source, .. })
+                if is_transient_sidecar_io_error_with_platform(source, is_windows)
+                    && attempt < SIDECAR_TIGHTEN_MAX_ATTEMPTS =>
+            {
+                sleep_fn(SIDECAR_TIGHTEN_RETRY_DELAY * u32::try_from(attempt).unwrap_or(1));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    unreachable!("SIDECAR_TIGHTEN_MAX_ATTEMPTS >= 1 always returns inside loop")
+}
+
+fn validate_sidecar_with_retry<F, S>(
+    path: &Path,
+    inspect_fn: F,
+    sleep_fn: S,
+) -> Result<(), CoreError>
+where
+    F: FnMut(&Path, Option<u64>) -> Result<Option<fs::Metadata>, FsError>,
+    S: FnMut(Duration),
+{
+    validate_sidecar_with_retry_inner(path, inspect_fn, sleep_fn, cfg!(windows))
+}
 
 pub struct SqliteUsageSink {
     usage_dir: PathBuf,
@@ -64,39 +111,11 @@ pub(super) fn sqlite_related_paths(db_path: &Path) -> [PathBuf; 4] {
     ]
 }
 
-fn validate_sidecar_with_retry<F, S>(
-    path: &Path,
-    mut inspect_fn: F,
-    mut sleep_fn: S,
-) -> Result<(), CoreError>
-where
-    F: FnMut(&Path, Option<u64>) -> Result<Option<fs::Metadata>, FsError>,
-    S: FnMut(Duration),
-{
-    for attempt in 1..=SIDECAR_TIGHTEN_MAX_ATTEMPTS {
-        match inspect_fn(path, None) {
-            Ok(_) => return Ok(()),
-            Err(FsError::ConcurrentModification { .. })
-                if attempt < SIDECAR_TIGHTEN_MAX_ATTEMPTS =>
-            {
-                sleep_fn(SIDECAR_TIGHTEN_RETRY_DELAY);
-            }
-            Err(FsError::Io { ref source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound
-                    && attempt < SIDECAR_TIGHTEN_MAX_ATTEMPTS =>
-            {
-                sleep_fn(SIDECAR_TIGHTEN_RETRY_DELAY);
-            }
-            Err(err) => return Err(err.into()),
-        }
-    }
-    unreachable!("SIDECAR_TIGHTEN_MAX_ATTEMPTS >= 1 always returns inside loop")
-}
-
 pub(crate) fn validate_sqlite_paths(db_path: &Path) -> Result<Option<fs::Metadata>, CoreError> {
     let paths = sqlite_related_paths(db_path);
     // Keep the main `.db` file strict 1-shot fail-closed; retry only ephemeral sidecars
-    // (`-wal`, `-shm`, `-journal`) on ConcurrentModification or transient NotFound.
+    // (`-wal`, `-shm`, `-journal`) on ConcurrentModification or transient NotFound
+    // (plus Win32 ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION on Windows DELETE_PENDING).
     let db_meta = fs_safe::inspect_regular_file_if_exists(&paths[0], None)?;
     for sidecar in &paths[1..] {
         validate_sidecar_with_retry(
@@ -237,7 +256,7 @@ impl SqliteUsageSink {
         // Keep `usage.db` (`paths[0]`) strict 1-shot fail-closed on any error.
         fs_safe::tighten_regular_file_mode_0600(&paths[0])?;
         // Ephemeral sidecars (`-wal`, `-shm`, `-journal`) can be unlinked/recreated by SQLite
-        // across concurrent connections; retry up to 3 attempts ONLY on ConcurrentModification,
+        // across concurrent connections; retry ONLY on ConcurrentModification,
         // still failing closed immediately on SymlinkRejected / NotRegularFile / IO errors.
         for sidecar in &paths[1..] {
             tighten_sidecar_with_retry(

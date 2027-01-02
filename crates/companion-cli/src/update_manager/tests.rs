@@ -813,22 +813,8 @@ fn startup_reconciliation_handles_execve_success_stale_lock_corrupt_channel_and_
 // `#[tokio::test(start_paused = true)]` (`current_thread`, zero sockets, <5ms)
 // -------------------------------------------------------------------------
 
-async fn wait_paused_until(mut pred: impl FnMut() -> bool) {
-    for _ in 0..200 {
-        tokio::task::yield_now().await;
-        if pred() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-async fn settle_paused_blocking() {
-    for _ in 0..15 {
-        tokio::task::yield_now().await;
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    tokio::task::yield_now().await;
+async fn wait_next_trigger(done: &mut tokio::sync::watch::Receiver<u64>) {
+    done.changed().await.expect("trigger_done sender alive");
 }
 
 #[tokio::test(start_paused = true)]
@@ -846,6 +832,7 @@ async fn wake_grace_never_holds_check_mutex_and_manual_check_preempts_immediatel
         ..UpdateState::new(InstallChannel::Npx)
     };
     let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), Some(fresh_state));
+    let mut done = mgr.subscribe_trigger_done();
     let (tx, rx) = tokio::sync::watch::channel(false);
     let bg = mgr.spawn_background_loop(rx);
     tokio::task::yield_now().await;
@@ -853,14 +840,14 @@ async fn wake_grace_never_holds_check_mutex_and_manual_check_preempts_immediatel
     // Advance past 5s startup delay -> cache is fresh -> 0 fetches.
     clock.advance_awake(Duration::from_secs(5));
     tokio::time::advance(Duration::from_secs(5)).await;
-    settle_paused_blocking().await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 0);
 
     // Simulate 8h Unix sleep + 60s heartbeat -> arms 5s wake-grace (check_mutex NOT held).
     clock.sleep_unix(Duration::from_secs(8 * 3_600));
     clock.advance_awake(Duration::from_secs(60));
     tokio::time::advance(Duration::from_secs(60)).await;
-    wait_paused_until(|| mgr.next_scheduled_mono().is_some()).await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(
         fetcher.call_count(),
         0,
@@ -884,7 +871,7 @@ async fn wake_grace_never_holds_check_mutex_and_manual_check_preempts_immediatel
     // Advancing 10s past the old wake-grace deadline must NOT fire a duplicate fetch.
     clock.advance_awake(Duration::from_secs(10));
     tokio::time::advance(Duration::from_secs(10)).await;
-    settle_paused_blocking().await;
+    tokio::task::yield_now().await;
     assert_eq!(fetcher.call_count(), 1);
 
     let _ = tx.send(true);
@@ -906,6 +893,7 @@ async fn missed_tick_delay_collapses_8h_s0ix_jump_and_short_10m_lid_close_makes_
         ..UpdateState::new(InstallChannel::Npx)
     };
     let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), Some(fresh_state));
+    let mut done = mgr.subscribe_trigger_done();
     let (tx, rx) = tokio::sync::watch::channel(false);
     let bg = mgr.spawn_background_loop(rx);
     tokio::task::yield_now().await;
@@ -913,14 +901,14 @@ async fn missed_tick_delay_collapses_8h_s0ix_jump_and_short_10m_lid_close_makes_
     // Startup delay (5s): fresh cache -> 0 fetches.
     clock.advance_awake(Duration::from_secs(5));
     tokio::time::advance(Duration::from_secs(5)).await;
-    settle_paused_blocking().await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 0);
 
     // Short 10m lid close with fresh 1h cache -> is_due gate makes 0 fetches!
     clock.sleep_unix(Duration::from_secs(10 * 60));
     clock.advance_awake(Duration::from_secs(60));
     tokio::time::advance(Duration::from_secs(60)).await;
-    settle_paused_blocking().await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 0);
     assert!(
         mgr.next_scheduled_mono().is_none(),
@@ -930,19 +918,19 @@ async fn missed_tick_delay_collapses_8h_s0ix_jump_and_short_10m_lid_close_makes_
     // Windows S0ix 8h jump: MissedTickBehavior::Delay collapses 480 ticks into 1 single wake!
     clock.sleep_windows_s0ix(Duration::from_secs(8 * 3_600));
     tokio::time::advance(Duration::from_secs(8 * 3_600)).await;
-    wait_paused_until(|| mgr.next_scheduled_mono().is_some()).await;
+    wait_next_trigger(&mut done).await;
     // Wake-grace (5s) armed, still 0 fetches until grace elapses.
     assert_eq!(fetcher.call_count(), 0);
+    assert!(mgr.next_scheduled_mono().is_some());
 
     clock.advance_awake(Duration::from_secs(5));
     tokio::time::advance(Duration::from_secs(5)).await;
-    wait_paused_until(|| fetcher.call_count() >= 1).await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(
         fetcher.call_count(),
         1,
         "8h S0ix jump must collapse to exactly 1 check after wake-grace"
     );
-    wait_paused_until(|| mgr.get_status().latest_version.as_deref() == Some("0.3.0")).await;
     assert_eq!(mgr.get_status().latest_version.as_deref(), Some("0.3.0"));
 
     let _ = tx.send(true);
@@ -967,6 +955,7 @@ async fn transient_retry_ladder_5_15_45_and_120s_ntp_flap_guard() {
         transient(),
     ]));
     let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), None);
+    let mut done = mgr.subscribe_trigger_done();
     let (tx, rx) = tokio::sync::watch::channel(false);
     let bg = mgr.spawn_background_loop(rx);
     tokio::task::yield_now().await;
@@ -974,8 +963,9 @@ async fn transient_retry_ladder_5_15_45_and_120s_ntp_flap_guard() {
     // Initial startup attempt at t=5s -> fails transiently -> schedules 1st retry in 4s (5s - 20% at FixedPermyriad(0)).
     clock.advance_awake(Duration::from_secs(5));
     tokio::time::advance(Duration::from_secs(5)).await;
-    wait_paused_until(|| fetcher.call_count() >= 1 && mgr.next_scheduled_mono().is_some()).await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 1);
+    assert!(mgr.next_scheduled_mono().is_some());
     assert!(
         mgr.check_error().is_none(),
         "rapid in-memory retries must not persist error before episode exhausts"
@@ -984,37 +974,30 @@ async fn transient_retry_ladder_5_15_45_and_120s_ntp_flap_guard() {
     // Retry 1 (5s * 0.8 = 4s):
     clock.advance_awake(Duration::from_secs(4));
     tokio::time::advance(Duration::from_secs(4)).await;
-    wait_paused_until(|| fetcher.call_count() >= 2).await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 2);
 
     // NTP forward flap (+24h) during active retry episode must NOT reset retry ladder!
     clock.jump_wall(24 * 3_600 * 1_000);
     mgr.nudge_if_due(CheckTrigger::UiWake);
-    settle_paused_blocking().await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 2);
 
     // Retry 2 (15s * 0.8 = 12s):
     clock.advance_awake(Duration::from_secs(12));
     tokio::time::advance(Duration::from_secs(12)).await;
-    wait_paused_until(|| fetcher.call_count() >= 3).await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 3);
 
     // Retry 3 (45s * 0.8 = 36s) -> exhausts episode -> persists 15m TransientOffline cooldown.
     clock.advance_awake(Duration::from_secs(36));
     tokio::time::advance(Duration::from_secs(36)).await;
-    wait_paused_until(|| fetcher.call_count() >= 4 && mgr.check_error().is_some()).await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 4);
     assert!(
         mgr.check_error().is_some(),
         "exhausted episode must persist check_error"
     );
-    wait_paused_until(|| {
-        load_update_state(&mgr.state_path())
-            .ok()
-            .flatten()
-            .is_some()
-    })
-    .await;
     let persisted = load_update_state(&mgr.state_path())
         .unwrap()
         .expect("persisted offline backoff");
@@ -1026,10 +1009,11 @@ async fn transient_retry_ladder_5_15_45_and_120s_ntp_flap_guard() {
 
     // Another NTP +24h flap only 30s after episode started (< 120s wake-episode cooldown)
     // must NOT clear TransientOffline backoff or storm upstream!
+    // At t=57s + 30s = 87s, the 60s heartbeat fires at t=65s and must still be blocked.
     clock.jump_wall(24 * 3_600 * 1_000);
     clock.advance_awake(Duration::from_secs(30));
     tokio::time::advance(Duration::from_secs(30)).await;
-    settle_paused_blocking().await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(
         fetcher.call_count(),
         4,
@@ -1055,6 +1039,7 @@ async fn single_flight_coalescing_deduplicates_rapid_ui_wake_nudges() {
         ..UpdateState::new(InstallChannel::Npx)
     };
     let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), Some(fresh_state));
+    let mut done = mgr.subscribe_trigger_done();
     let (tx, rx) = tokio::sync::watch::channel(false);
     let bg = mgr.spawn_background_loop(rx);
     tokio::task::yield_now().await;
@@ -1062,21 +1047,21 @@ async fn single_flight_coalescing_deduplicates_rapid_ui_wake_nudges() {
     // Pass startup delay (fresh -> 0 calls).
     clock.advance_awake(Duration::from_secs(5));
     tokio::time::advance(Duration::from_secs(5)).await;
-    settle_paused_blocking().await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 0);
 
     // Advance past TTL and burst 5 UiWake nudges -> must coalesce into a single 5s wake-grace and 1 fetch.
     clock.sleep_unix(Duration::from_secs(2 * 3_600));
     for _ in 0..5 {
         mgr.nudge_if_due(CheckTrigger::UiWake);
-        tokio::task::yield_now().await;
     }
-    wait_paused_until(|| mgr.next_scheduled_mono().is_some()).await;
+    wait_next_trigger(&mut done).await;
+    assert!(mgr.next_scheduled_mono().is_some());
     assert_eq!(fetcher.call_count(), 0);
 
     clock.advance_awake(Duration::from_secs(5));
     tokio::time::advance(Duration::from_secs(5)).await;
-    wait_paused_until(|| fetcher.call_count() >= 1).await;
+    wait_next_trigger(&mut done).await;
     assert_eq!(fetcher.call_count(), 1);
 
     let _ = tx.send(true);

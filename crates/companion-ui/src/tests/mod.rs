@@ -61,7 +61,7 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
         #[cfg(feature = "sqlite")]
         trust_loopback_codex_quota_fixture: false,
         #[cfg(test)]
-        agy_summaries_cache_ttl_override: None,
+        agy_summaries_clock_override: None,
         #[cfg(test)]
         deepseek_balance_url_override: None,
     }

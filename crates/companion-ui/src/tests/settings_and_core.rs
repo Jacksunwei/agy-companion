@@ -693,10 +693,11 @@ async fn get_usage_summary_caches_summaries_db_attribution_within_ttl_and_refres
     cfg.usage_dir = Some(usage_dir.clone());
     cfg.save_secure(&cfg_path).expect("save");
 
+    let clock = Arc::new(companion_core::FakeClock::new(1_700_000_000_000));
     let server = isolated_ui_server_with(&tmp, cfg_path, |opts| {
         opts.agy_projects_dir = Some(projects_dir.clone());
         opts.agy_summaries_dbs = vec![summaries_db.clone()];
-        opts.agy_summaries_cache_ttl_override = Some(Duration::from_millis(1000));
+        opts.agy_summaries_clock_override = Some(clock.clone());
     });
 
     // 1. Cold read loads summaries_db and attributes conv_cached_01 -> agy:proj-one.
@@ -729,8 +730,9 @@ async fn get_usage_summary_caches_summaries_db_attribution_within_ttl_and_refres
         .expect("cached query");
     assert!(second.by_project.iter().all(|r| r.key != "agy:proj-two"));
 
-    // 3. After TTL expires, next poll refreshes and resolves conv_root_02 via root_conversation_id.
-    tokio::time::sleep(Duration::from_millis(1050)).await;
+    // 3. Advance FakeClock past the production TTL so the real expiry check triggers
+    //    deterministically with zero wall-clock dependency or sleep.
+    clock.advance_awake(crate::server::AGY_SUMMARIES_CACHE_TTL);
     let third = server
         .get_usage_summary(companion_core::UsageRange::Today)
         .await
