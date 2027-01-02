@@ -4623,6 +4623,11 @@ legend.field-lbl {
   }
 }
 
+.banner-slot:not(:empty) ~ .settings-panel .detail-sticky-hdr {
+  margin-top: 0;
+  border-top: 1px solid var(--line);
+}
+
 .back-btn {
   border: 0;
   background: transparent;
