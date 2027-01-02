@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-zh.webp" width="840" alt="Antigravity Companion 演示动图：10 秒装好插件，全新 Subscriptions 与 Pay-as-you-go 主从设置页首屏直看实时额度与余额，依次接入 ChatGPT Codex、OpenCode Go、Ollama Cloud 与本地 Ollama、OpenRouter（支持 ZDR）、Gemini API 及 DeepSeek / 自定义 OpenAI 兼容接口，在原生模型选择器里直接切换模型，并实时查看上下文占用、缓存命中和费用估算" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/af354aaa9ad8f73edb68fac76af7d276a6e5de35/demo-zh.webp" width="840" alt="Antigravity Companion 演示动图：10 秒装好插件，全新 Subscriptions 与 Pay-as-you-go 主从设置页首屏直看实时额度与余额，依次接入 ChatGPT Codex、OpenCode Go、Ollama Cloud 与本地 Ollama、OpenRouter（支持 ZDR）、Gemini API 及 DeepSeek / 自定义 OpenAI 兼容接口，在原生模型选择器里直接切换模型，并实时查看上下文占用、缓存命中和费用估算" />
 </p>
 
 <table>

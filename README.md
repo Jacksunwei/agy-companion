@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion: 10-second install, redesigned Subscriptions &amp; Pay-as-you-go Settings with Level-1 quotas, connecting ChatGPT Codex, OpenCode Go, Ollama Cloud &amp; Local, OpenRouter with ZDR, Gemini API, and DeepSeek &amp; Custom OpenAI-Compatible Endpoints, switching models in Antigravity's native picker, and tracking live context, cache hits, limits, and cost" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/af354aaa9ad8f73edb68fac76af7d276a6e5de35/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion: 10-second install, redesigned Subscriptions &amp; Pay-as-you-go Settings with Level-1 quotas, connecting ChatGPT Codex, OpenCode Go, Ollama Cloud &amp; Local, OpenRouter with ZDR, Gemini API, and DeepSeek &amp; Custom OpenAI-Compatible Endpoints, switching models in Antigravity's native picker, and tracking live context, cache hits, limits, and cost" />
 </p>
 
 <table>
