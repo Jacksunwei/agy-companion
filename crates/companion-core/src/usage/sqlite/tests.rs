@@ -1202,7 +1202,7 @@ fn sqlite_sidecar_tighten_retries_concurrent_modification_and_rejects_symlinks_i
         vec![SIDECAR_TIGHTEN_RETRY_DELAY, SIDECAR_TIGHTEN_RETRY_DELAY]
     );
 
-    // 3. Exhausting 3 ConcurrentModification attempts fails when tolerate=false,
+    // 3. Exhausting ConcurrentModification attempts fails when tolerate=false,
     //    and succeeds (with debug log) when post_commit tolerate=true.
     for tolerate in [false, true] {
         let mut attempts = 0usize;
@@ -1310,13 +1310,84 @@ fn validate_sidecar_with_retry_retries_ephemeral_races_only() {
         |_| {},
     )
     .expect_err("exhausted ConcurrentModification must fail closed");
-    assert_eq!(attempts, 3);
+    assert_eq!(attempts, SIDECAR_TIGHTEN_MAX_ATTEMPTS);
     assert!(matches!(
         err,
         CoreError::Fs(FsError::ConcurrentModification { .. })
     ));
 
-    // 3. SymlinkRejected and NotRegularFile fail closed on attempt 1 with ZERO retries.
+    // 3. Windows DELETE_PENDING OS errors (5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION)
+    //    are retried on Windows only; on non-Windows they fail closed immediately (5 is EIO).
+    let mut attempts = 0usize;
+    let mut sleeps = Vec::new();
+    validate_sidecar_with_retry_inner(
+        dummy_path,
+        |path, _| {
+            attempts += 1;
+            match attempts {
+                1 => Err(FsError::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::from_raw_os_error(5),
+                }),
+                2 => Err(FsError::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::from_raw_os_error(32),
+                }),
+                _ => Ok(None),
+            }
+        },
+        |d| sleeps.push(d),
+        true,
+    )
+    .expect("transient Windows OS errors 5 and 32 should retry");
+    assert_eq!(attempts, 3);
+    assert_eq!(
+        sleeps,
+        vec![SIDECAR_TIGHTEN_RETRY_DELAY, SIDECAR_TIGHTEN_RETRY_DELAY * 2]
+    );
+
+    for os_code in [5, 32] {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let err = validate_sidecar_with_retry_inner(
+            dummy_path,
+            |path, _| {
+                attempts += 1;
+                Err(FsError::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::from_raw_os_error(os_code),
+                })
+            },
+            |d| sleeps.push(d),
+            false,
+        )
+        .expect_err("non-Windows must fail closed on raw OS errors 5 and 32");
+        assert_eq!(attempts, 1);
+        assert!(sleeps.is_empty());
+        assert!(matches!(err, CoreError::Fs(FsError::Io { .. })));
+    }
+
+    // Other OS errors (e.g., 13 = EACCES on Unix / ERROR_INVALID_DATA on Windows) fail closed on attempt 1.
+    let mut attempts = 0usize;
+    let mut sleeps = Vec::new();
+    let err = validate_sidecar_with_retry_inner(
+        dummy_path,
+        |path, _| {
+            attempts += 1;
+            Err(FsError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::from_raw_os_error(13),
+            })
+        },
+        |d| sleeps.push(d),
+        true,
+    )
+    .expect_err("unrelated OS error must not be retried even on Windows");
+    assert_eq!(attempts, 1);
+    assert!(sleeps.is_empty());
+    assert!(matches!(err, CoreError::Fs(FsError::Io { .. })));
+
+    // 4. SymlinkRejected and NotRegularFile fail closed on attempt 1 with ZERO retries.
     for fatal in [
         FsError::SymlinkRejected {
             path: dummy_path.to_path_buf(),

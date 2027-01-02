@@ -813,13 +813,20 @@ fn startup_reconciliation_handles_execve_success_stale_lock_corrupt_channel_and_
 // `#[tokio::test(start_paused = true)]` (`current_thread`, zero sockets, <5ms)
 // -------------------------------------------------------------------------
 
+const PAUSED_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn wait_paused_until(mut pred: impl FnMut() -> bool) {
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + PAUSED_WAIT_TIMEOUT;
+    loop {
         tokio::task::yield_now().await;
         if pred() {
             return;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "wait_paused_until timed out after {PAUSED_WAIT_TIMEOUT:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
