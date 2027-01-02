@@ -343,6 +343,53 @@ class PrScreenshotsUnitTests(unittest.TestCase):
         self.assertEqual(len(session_err.calls), 2)
         self.assertIn("remove()", session_err.calls[1])
 
+    def test_apply_snapshot_version_stamps_copy_without_mutating_original(self) -> None:
+        raw = {
+            "binary_version": "0.1.0",
+            "proxy": {"reachable": True, "version": "0.1.0"},
+            "update": {"current_version": "0.1.0", "status": "idle"},
+        }
+        stamped = pr_screenshots.apply_snapshot_version(raw, "1.4.0")
+        self.assertEqual(stamped["binary_version"], "1.4.0")
+        self.assertEqual(stamped["proxy"]["version"], "1.4.0")
+        self.assertEqual(stamped["update"]["current_version"], "1.4.0")
+        self.assertEqual(stamped["update"]["status"], "idle")
+        # Original fixture dict must remain untouched.
+        self.assertEqual(raw["binary_version"], "0.1.0")
+        self.assertEqual(raw["proxy"]["version"], "0.1.0")
+        self.assertEqual(raw["update"]["current_version"], "0.1.0")
+
+    def test_load_repo_version_reads_local_and_git_ref_and_rejects_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td)
+            plugin_dir = repo / "plugin"
+            plugin_dir.mkdir()
+            (plugin_dir / "plugin.json").write_text(
+                json.dumps({"version": "1.4.0"}), encoding="utf-8"
+            )
+            self.assertEqual(pr_screenshots._load_repo_version(repo), "1.4.0")
+
+            with mock.patch.object(
+                pr_screenshots,
+                "_load_git_html",
+                return_value=b'{"version": "1.3.1-dev.2"}',
+            ) as mock_git:
+                self.assertEqual(
+                    pr_screenshots._load_repo_version(repo, "origin/main"),
+                    "1.3.1-dev.2",
+                )
+                mock_git.assert_called_once_with(
+                    repo, "origin/main", rel_path="plugin/plugin.json"
+                )
+
+            (plugin_dir / "plugin.json").write_text(json.dumps({"version": "  "}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                pr_screenshots._load_repo_version(repo)
+
+            (plugin_dir / "plugin.json").write_text(json.dumps({}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                pr_screenshots._load_repo_version(repo)
+
 
 if __name__ == "__main__":
     unittest.main()

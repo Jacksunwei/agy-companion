@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import dataclasses
 import html
 import json
@@ -501,6 +502,30 @@ def _load_git_html(repo_root: pathlib.Path, git_ref: str, rel_path: str = "ui/di
     return proc.stdout
 
 
+def _load_repo_version(repo_root: pathlib.Path, git_ref: str | None = None) -> str:
+    if git_ref is None:
+        raw = (repo_root / "plugin" / "plugin.json").read_bytes()
+    else:
+        raw = _load_git_html(repo_root, git_ref, rel_path="plugin/plugin.json")
+    data = json.loads(raw.decode("utf-8"))
+    version = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        source = f"{git_ref}:plugin/plugin.json" if git_ref else "plugin/plugin.json"
+        raise ValueError(f"missing or invalid version in {source}")
+    return version.strip()
+
+
+def apply_snapshot_version(snapshot: dict[str, Any], version: str) -> dict[str, Any]:
+    """Return a deep copy of snapshot stamped with version across binary/proxy/update fields."""
+    stamped = copy.deepcopy(snapshot)
+    stamped["binary_version"] = version
+    if isinstance(stamped.get("proxy"), dict):
+        stamped["proxy"]["version"] = version
+    if isinstance(stamped.get("update"), dict) and "current_version" in stamped["update"]:
+        stamped["update"]["current_version"] = version
+    return stamped
+
+
 def _capture_variant_screenshots(
     *,
     repo_root: pathlib.Path,
@@ -514,6 +539,7 @@ def _capture_variant_screenshots(
     snapshot: dict[str, Any],
     usage_by_range: dict[str, Any],
     highlights: dict[str | None, list[str]] | None = None,
+    clicks: dict[str | None, list[str]] | None = None,
     settle_secs: float = 0.15,
 ) -> dict[tuple[str, str], pathlib.Path]:
     e2e_dir = repo_root / "e2e"
@@ -549,12 +575,20 @@ def _capture_variant_screenshots(
                     f"document.getElementById({json.dumps(tab_id)})?.getAttribute('aria-selected') === 'true'",
                     timeout=5.0,
                 )
+                session.eval_app(
+                    "document.querySelectorAll('[popover]:popover-open').forEach((el) => el.hidePopover?.())"
+                )
+                for sel in selectors_for_tab(clicks or {}, tab):
+                    session.eval_app(f"document.querySelector({json.dumps(sel)})?.click()")
                 if settle_secs > 0:
                     time.sleep(settle_secs)
                 out_path = out_dir / f"{prefix}-{tab}-{theme}.png"
                 tab_selectors = selectors_for_tab(highlights or {}, tab)
                 with highlighted_elements(session, tab_selectors):
                     session.capture_screenshot(out_path)
+                session.eval_app(
+                    "document.querySelectorAll('[popover]:popover-open').forEach((el) => el.hidePopover?.())"
+                )
                 captured[(tab, theme)] = out_path
         session.assert_no_console_errors()
     return captured
@@ -566,6 +600,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     tabs = parse_csv_choices(args.tabs, _VALID_TABS)
     themes = parse_csv_choices(args.themes, _VALID_THEMES)
     highlights = parse_highlight_specs(args.highlight)
+    clicks = parse_highlight_specs(args.click)
     if args.scale <= 0 or args.scale > 4.0:
         raise ValueError(f"--scale must be in (0, 4.0], got {args.scale}")
 
@@ -591,6 +626,17 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
     usage_by_range = _load_usage_fixture(usage_path)
 
+    if args.snapshot:
+        before_snapshot = snapshot
+        after_snapshot = snapshot
+    else:
+        before_snapshot = apply_snapshot_version(
+            snapshot, _load_repo_version(repo_root, args.base_ref)
+        )
+        after_snapshot = apply_snapshot_version(
+            snapshot, _load_repo_version(repo_root, None)
+        )
+
     before_map: dict[tuple[str, str], pathlib.Path] = {}
     after_map: dict[tuple[str, str], pathlib.Path] = {}
 
@@ -605,9 +651,10 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             themes=themes,
             viewport=viewport,
             scale=args.scale,
-            snapshot=snapshot,
+            snapshot=before_snapshot,
             usage_by_range=usage_by_range,
             highlights=highlights,
+            clicks=clicks,
         )
 
     if not args.before_only:
@@ -627,9 +674,10 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             themes=themes,
             viewport=viewport,
             scale=args.scale,
-            snapshot=snapshot,
+            snapshot=after_snapshot,
             usage_by_range=usage_by_range,
             highlights=highlights,
+            clicks=clicks,
         )
 
     rows: list[dict[str, Any]] = []
@@ -763,6 +811,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--highlight",
         action="append",
         help="Repeatable CSS selector (or 'tab:selector') to highlight/circle changed UI regions in screenshots.",
+    )
+    cap.add_argument(
+        "--click",
+        action="append",
+        help="Repeatable CSS selector (or 'tab:selector') to click before capturing screenshots.",
     )
     side = cap.add_mutually_exclusive_group()
     side.add_argument("--before-only", action="store_true", help="Capture only Before screenshots.")
