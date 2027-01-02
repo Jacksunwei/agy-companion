@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion: 10-second install, redesigned Subscriptions &amp; Pay-as-you-go Settings with Level-1 quotas, connecting ChatGPT Codex, OpenCode Go, Ollama Cloud &amp; Local, OpenRouter with ZDR, Gemini API, and DeepSeek &amp; Custom OpenAI-Compatible Endpoints, switching models in Antigravity's native picker, and tracking live context, cache hits, limits, and cost" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion: 10-second install, redesigned Subscriptions &amp; Pay-as-you-go Settings with Level-1 quotas, connecting ChatGPT Codex, OpenCode Go, Ollama Cloud &amp; Local, OpenRouter with ZDR, Gemini API, and DeepSeek &amp; Custom OpenAI-Compatible Endpoints, switching models in Antigravity's native picker, and tracking live context, cache hits, limits, and cost" />
 </p>
 
 <table>
@@ -49,7 +49,7 @@
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-1-chatgpt.webp" width="580" alt="Animated demo: opening OpenAI Codex under Subscriptions in Settings, signing in with ChatGPT via browser OAuth, viewing live Level-1 5h/weekly limits, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-1-chatgpt.webp" width="580" alt="Animated demo: opening OpenAI Codex under Subscriptions in Settings, signing in with ChatGPT via browser OAuth, viewing live Level-1 5h/weekly limits, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
       </td>
     </tr>
     <tr valign="middle">
@@ -62,7 +62,7 @@
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-2-opencode-go.webp" width="580" alt="Animated demo: opening OpenCode Go under Subscriptions in Settings, pasting an API key, viewing live 5h/weekly/monthly limits in both detail and Level-1 overview, and unlocking OpenCode Go models in the native model picker" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-2-opencode-go.webp" width="580" alt="Animated demo: opening OpenCode Go under Subscriptions in Settings, pasting an API key, viewing live 5h/weekly/monthly limits in both detail and Level-1 overview, and unlocking OpenCode Go models in the native model picker" />
       </td>
     </tr>
     <tr valign="middle">
@@ -75,20 +75,7 @@
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-3-ollama.webp" width="580" alt="Animated demo: opening Ollama under Subscriptions in Settings, connecting an Ollama Cloud API key alongside the unified Local Ollama toggle, viewing balance and 4 default enabled models, and unlocking Ollama models in the native model picker" />
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td width="34%">
-        <h3>Connect DeepSeek &amp; Custom Endpoints</h3>
-        <ul>
-          <li>One-click DeepSeek preset</li>
-          <li>Live balance &amp; <code>/models</code> discovery</li>
-          <li>Any OpenAI-compatible relay or local server</li>
-        </ul>
-      </td>
-      <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-10-deepseek-custom.webp" width="580" alt="Animated demo: opening the built-in DeepSeek preset under Pay-as-you-go in Settings, pasting an API key, viewing live balance and discovered models on Level 1, reloading Antigravity with Command+R, and unlocking DeepSeek Reasoner in the native model picker" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-3-ollama.webp" width="580" alt="Animated demo: opening Ollama under Subscriptions in Settings, connecting an Ollama Cloud API key alongside the unified Local Ollama toggle, viewing balance and 4 default enabled models, and unlocking Ollama models in the native model picker" />
       </td>
     </tr>
     <tr valign="middle">
