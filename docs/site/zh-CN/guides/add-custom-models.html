@@ -97,7 +97,7 @@
         "@type": "HowToStep",
         "position": 3,
         "name": "接入你的订阅或 API Key",
-        "text": "一键登录 ChatGPT（OpenAI Codex），填入 OpenCode Go / Ollama Cloud / OpenRouter / Gemini API 的 Key，或者直接打开本地 Ollama 开关（免 Key）。"
+        "text": "一键登录 ChatGPT（OpenAI Codex），填入 OpenCode Go / Ollama Cloud / OpenRouter / Gemini API / 内置 DeepSeek 预设的 Key，打开本地 Ollama 开关（免 Key），或添加任意自定义 OpenAI 兼容接口。"
       },
       {
         "@type": "HowToStep",
@@ -118,7 +118,7 @@
         "name": "怎么在 Google Antigravity 里实现 BYOM（Bring Your Own Model / 自带模型）或添加其他 AI 订阅？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "运行 npx -y agy-companion@latest install 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 Cmd+R（Ctrl+R）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。"
+          "text": "运行 npx -y agy-companion@latest install 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API、内置 DeepSeek 预设的 Key（本地 Ollama 免 Key），或添加任意自定义 OpenAI 兼容接口，再按 Cmd+R（Ctrl+R）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。"
         }
       },
       {
@@ -204,7 +204,7 @@
             </tr>
             <tr>
               <td>同时接入多家服务商</td>
-              <td><span class="status status-ready">支持（6 家外部 + 内置）</span></td>
+              <td><span class="status status-ready">支持（6 家内置 + 自定义 OpenAI 接口）</span></td>
               <td>不支持（只能填一个地址）</td>
               <td>取决于扩展本身</td>
             </tr>
@@ -236,7 +236,7 @@ uvx --refresh agy-companion install</code></pre>
           <strong>重启 Antigravity 并打开侧边面板：</strong> 彻底退出（macOS 按 <code>Cmd+Q</code>）后重新打开（Windows 从开始菜单启动 <strong>Antigravity (Companion)</strong>），然后点顶部 <strong>页面菜单 → Plugins → Antigravity Companion</strong>。
         </li>
         <li>
-          <strong>按需接入订阅或 Key：</strong> 一键登录 <strong>ChatGPT</strong>，或填入 <strong>OpenCode Go</strong>、<strong>Ollama Cloud</strong>、<strong>OpenRouter</strong>、<strong>Gemini API</strong> 的 Key；<strong>本地 Ollama</strong> 打开开关就能直接用，不用 Key。
+          <strong>按需接入订阅或 Key：</strong> 一键登录 <strong>ChatGPT</strong>，或填入 <strong>OpenCode Go</strong>、<strong>Ollama Cloud</strong>、<strong>OpenRouter</strong>、<strong>Gemini API</strong>、内置 <strong>DeepSeek</strong> 预设（含实时余额）的 Key；<strong>本地 Ollama</strong> 打开开关就能直接用（免 Key）；也可添加任意自定义 OpenAI 兼容接口（支持 <code>/models</code> 自动发现与手动填模型 ID）。
         </li>
         <li>
           <strong>刷新选择器开用：</strong> 按 <code>⌘R</code>（Linux/Windows 按 <code>Ctrl+R</code>）刷新模型列表即可自由切换；想省主力额度，还可以输入 <code>/lead-worker</code> 拉起并发 Worker 写代码、跑测试。
@@ -256,7 +256,7 @@ uvx --refresh agy-companion install</code></pre>
       <div class="faq-list">
         <details open>
           <summary>怎么在 Google Antigravity 里实现 BYOM（Bring Your Own Model / 自带模型）或添加其他 AI 订阅？</summary>
-          <p>运行 <code>npx -y agy-companion@latest install</code> 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 <code>⌘R</code>（<code>Ctrl+R</code>）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。</p>
+          <p>运行 <code>npx -y agy-companion@latest install</code> 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API、内置 DeepSeek 预设的 Key（本地 Ollama 免 Key），或添加任意自定义 OpenAI 兼容接口，再按 <code>⌘R</code>（<code>Ctrl+R</code>）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。</p>
         </details>
         <details>
           <summary>能同时用 GPT、Claude、DeepSeek、Ollama 和内置 Google 模型吗？</summary>

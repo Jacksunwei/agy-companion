@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-zh.webp" width="840" alt="Antigravity Companion v1.0.0 演示动图：10 秒装好插件，依次接入 Gemini API、ChatGPT Codex、Ollama Cloud、本地 Ollama、OpenCode Go 和 OpenRouter（支持 ZDR 开关），在原生模型选择器里直接切换模型，并实时查看上下文占用、剩余额度、缓存命中和费用估算" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/af354aaa9ad8f73edb68fac76af7d276a6e5de35/demo-zh.webp" width="840" alt="Antigravity Companion 演示动图：10 秒装好插件，全新 Subscriptions 与 Pay-as-you-go 主从设置页首屏直看实时额度与余额，依次接入 ChatGPT Codex、OpenCode Go、Ollama Cloud 与本地 Ollama、OpenRouter（支持 ZDR）、Gemini API 及 DeepSeek / 自定义 OpenAI 兼容接口，在原生模型选择器里直接切换模型，并实时查看上下文占用、缓存命中和费用估算" />
 </p>
 
 <table>
@@ -49,7 +49,7 @@
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-1-chatgpt-zh.webp" width="580" alt="演示动图：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 刷新 Antigravity 后，在原生模型选择器里直接选到 Codex 模型" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-1-chatgpt-zh.webp" width="580" alt="演示动图：在 Settings 的 Subscriptions 分组打开 OpenAI Codex，通过浏览器 OAuth 登录 ChatGPT，主页面直看实时 5h/周额度，按 Command+R 刷新后在原生模型选择器里直接选到 Codex 模型" />
       </td>
     </tr>
     <tr valign="middle">
@@ -62,7 +62,7 @@
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-2-opencode-go-zh.webp" width="580" alt="演示动图：在 Settings 填入 OpenCode Go API Key，看到 5 小时 / 周 / 月额度，按 Command+R 刷新后即可在原生模型选择器里选用 OpenCode Go 模型" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-2-opencode-go-zh.webp" width="580" alt="演示动图：在 Settings 的 Subscriptions 分组打开 OpenCode Go 并填入 API Key，在详情页与主页面实时查看 5 小时 / 周 / 月额度，即可在原生模型选择器里选用 OpenCode Go 模型" />
       </td>
     </tr>
     <tr valign="middle">
@@ -70,12 +70,12 @@
         <h3>接入 Ollama Cloud</h3>
         <ul>
           <li>填入 API Key 即用</li>
-          <li>开箱即用 4 款精选模型</li>
+          <li>4 款精选模型 + 本地开关</li>
           <li>实时套餐与充值余额</li>
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-3-ollama-zh.webp" width="580" alt="演示动图：在 Settings 填入 Ollama Cloud API Key，查看套餐与充值余额以及默认开启的 4 款精选模型，按 Command+R 刷新后全部出现在原生模型选择器里" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-3-ollama-zh.webp" width="580" alt="演示动图：在 Settings 的 Subscriptions 分组打开 Ollama，填入 Ollama Cloud API Key 并统一管理本地 Ollama 开关，查看套餐与充值余额以及默认开启的 4 款精选模型，刷新后即可在原生模型选择器里使用" />
       </td>
     </tr>
     <tr valign="middle">

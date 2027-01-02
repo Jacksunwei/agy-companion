@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion v1.0.0: 10-second install, connecting Gemini API, ChatGPT Codex, Ollama Cloud, Local Ollama, OpenCode Go, and OpenRouter with ZDR, switching models in Antigravity's native picker, and watching live context, limits, prompt-cache, and cost tracking" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/af354aaa9ad8f73edb68fac76af7d276a6e5de35/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion: 10-second install, redesigned Subscriptions &amp; Pay-as-you-go Settings with Level-1 quotas, connecting ChatGPT Codex, OpenCode Go, Ollama Cloud &amp; Local, OpenRouter with ZDR, Gemini API, and DeepSeek &amp; Custom OpenAI-Compatible Endpoints, switching models in Antigravity's native picker, and tracking live context, cache hits, limits, and cost" />
 </p>
 
 <table>
@@ -49,7 +49,7 @@
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-1-chatgpt.webp" width="580" alt="Animated demo: opening OpenAI Codex under Subscriptions in Settings, signing in with ChatGPT via browser OAuth, viewing live Level-1 5h/weekly limits, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
       </td>
     </tr>
     <tr valign="middle">
@@ -62,7 +62,7 @@
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="580" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-2-opencode-go.webp" width="580" alt="Animated demo: opening OpenCode Go under Subscriptions in Settings, pasting an API key, viewing live 5h/weekly/monthly limits in both detail and Level-1 overview, and unlocking OpenCode Go models in the native model picker" />
       </td>
     </tr>
     <tr valign="middle">
@@ -70,12 +70,12 @@
         <h3>Connect Ollama Cloud</h3>
         <ul>
           <li>Paste API key to connect</li>
-          <li>4 curated models out of the box</li>
+          <li>4 curated models + Local toggle</li>
           <li>Live plan &amp; top-up balance</li>
         </ul>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="580" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-3-ollama.webp" width="580" alt="Animated demo: opening Ollama under Subscriptions in Settings, connecting an Ollama Cloud API key alongside the unified Local Ollama toggle, viewing balance and 4 default enabled models, and unlocking Ollama models in the native model picker" />
       </td>
     </tr>
     <tr valign="middle">

@@ -28,7 +28,7 @@
   <meta name="twitter:image" content="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/953ffcdb2b2622be9fe1966772950074d861873e/og-image.png" />
   <meta name="twitter:image:alt" content="Antigravity Companion — Plug your AI subscriptions &amp; local models into Google Antigravity" />
   <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
-  <link rel="preload" as="image" href="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c27038fa87a0c7ea8ff678fcb4ca23c543dde431/demo.webp" fetchpriority="high" />
+  <link rel="preload" as="image" href="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/af354aaa9ad8f73edb68fac76af7d276a6e5de35/demo.webp" fetchpriority="high" />
   <link rel="stylesheet" href="./styles.css" />
   <script type="application/ld+json">
   {
@@ -38,7 +38,7 @@
     "alternateName": "agy-companion",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS, Linux, Windows",
-    "description": "Local loopback Rust plugin that lets you Bring Your Own Model (BYOM) to Google Antigravity: adds ChatGPT Codex, OpenRouter (with Zero Data Retention), Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API to the native model picker, stretches quota with /lead-worker and read-only MCP status, and tracks live context, prompt-cache hits, and cost.",
+    "description": "Local loopback Rust plugin that lets you Bring Your Own Model (BYOM) to Google Antigravity: adds ChatGPT Codex, OpenRouter (with Zero Data Retention), Ollama Cloud, Local Ollama, OpenCode Go, Gemini API, and Custom OpenAI-Compatible Endpoints (including a built-in DeepSeek preset with live balance) to the native model picker, stretches quota with /lead-worker and read-only MCP status, and tracks live context, prompt-cache hits, and cost.",
     "url": "https://jacksunwei.github.io/agy-companion/",
     "downloadUrl": "https://github.com/Jacksunwei/agy-companion/releases",
     "codeRepository": "https://github.com/Jacksunwei/agy-companion",
@@ -60,7 +60,7 @@
         "name": "How do I bring my own model (BYOM) or add another AI subscription to Google Antigravity?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Install Antigravity Companion with npx -y agy-companion@latest install, restart Antigravity, sign in with ChatGPT or paste your API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or toggle Local Ollama on, then press Cmd+R (Ctrl+R on Linux/Windows). Built-in Google models stay signed in alongside your external models."
+          "text": "Install Antigravity Companion with npx -y agy-companion@latest install, restart Antigravity, sign in with ChatGPT or paste your API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API, or the built-in DeepSeek preset), toggle Local Ollama on, or add any custom OpenAI-compatible endpoint, then press Cmd+R (Ctrl+R on Linux/Windows). Built-in Google models stay signed in alongside your external models."
         }
       },
       {
@@ -136,7 +136,7 @@
       <div class="container hero-centered">
         <h1>Get more out of Google Antigravity</h1>
         <p class="lead hero-lead">
-          Use ChatGPT Codex, OpenRouter, Ollama, OpenCode Go, and <span class="nowrap">Gemini API</span> in the native picker,<br class="hero-break" />
+          Use ChatGPT Codex, OpenRouter, Ollama, OpenCode Go, <span class="nowrap">Gemini API</span>, DeepSeek &amp; Custom Endpoints in the native picker,<br class="hero-break" />
           stretch quota with /lead-worker &amp; MCP status, and track live context, cache, and cost.
         </p>
 
@@ -158,12 +158,12 @@
       <div class="container demo-shell">
         <figure class="demo-frame">
           <img
-            src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c27038fa87a0c7ea8ff678fcb4ca23c543dde431/demo.webp"
+            src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/af354aaa9ad8f73edb68fac76af7d276a6e5de35/demo.webp"
             width="1280"
             height="760"
             decoding="async"
             fetchpriority="high"
-            alt="Walkthrough of installing Antigravity Companion, connecting providers, switching models, and inspecting live usage"
+            alt="Walkthrough of installing Antigravity Companion, using the redesigned Subscriptions and Pay-as-you-go Settings with Level-1 quotas and DeepSeek balance, switching models, and inspecting live usage"
           />
         </figure>
       </div>
@@ -184,36 +184,36 @@
         </div>
 
         <div class="demo-slide-frame">
-          <figure id="demo-slide-0" role="tabpanel" aria-labelledby="demo-tab-0" class="demo-slide" data-slide-title="Sign in with ChatGPT" data-slide-desc="One-click OAuth, live limits, and Codex models in your picker.">
+          <figure id="demo-slide-0" role="tabpanel" aria-labelledby="demo-tab-0" class="demo-slide" data-slide-title="Sign in with ChatGPT" data-slide-desc="One-click OAuth, live Level-1 limits, and Codex models in your picker.">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-1-chatgpt.webp"
               width="1080"
               height="660"
               loading="lazy"
               decoding="async"
-              alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker"
+              alt="Animated demo: opening OpenAI Codex under Subscriptions in Settings, signing in with ChatGPT via browser OAuth, viewing live Level-1 5h/weekly limits, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker"
             />
           </figure>
-          <figure id="demo-slide-1" role="tabpanel" aria-labelledby="demo-tab-1" class="demo-slide" hidden data-slide-title="Connect OpenCode Go" data-slide-desc="Paste your API key for the live catalog and rolling limits.">
+          <figure id="demo-slide-1" role="tabpanel" aria-labelledby="demo-tab-1" class="demo-slide" hidden data-slide-title="Connect OpenCode Go" data-slide-desc="Paste your API key for the live catalog and rolling Level-1 limits.">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-2-opencode-go.webp"
               width="1080"
               height="660"
               loading="lazy"
               fetchpriority="low"
               decoding="async"
-              alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker"
+              alt="Animated demo: opening OpenCode Go under Subscriptions in Settings, pasting an API key, viewing live 5h/weekly/monthly limits in both detail and Level-1 overview, and unlocking OpenCode Go models in the native model picker"
             />
           </figure>
-          <figure id="demo-slide-2" role="tabpanel" aria-labelledby="demo-tab-2" class="demo-slide" hidden data-slide-title="Connect Ollama Cloud" data-slide-desc="Paste your API key to unlock 4 curated models and live balance.">
+          <figure id="demo-slide-2" role="tabpanel" aria-labelledby="demo-tab-2" class="demo-slide" hidden data-slide-title="Connect Ollama Cloud" data-slide-desc="Paste your API key for 4 curated models, balance, and unified Local Ollama toggle.">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/542ab8f56d940ec9e91fe1898f00979f1d8ef0a0/demo-3-ollama.webp"
               width="1080"
               height="660"
               loading="lazy"
               fetchpriority="low"
               decoding="async"
-              alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker"
+              alt="Animated demo: opening Ollama under Subscriptions in Settings, connecting an Ollama Cloud API key alongside the unified Local Ollama toggle, viewing balance and 4 default enabled models, and unlocking Ollama models in the native model picker"
             />
           </figure>
           <figure id="demo-slide-3" role="tabpanel" aria-labelledby="demo-tab-3" class="demo-slide" hidden data-slide-title="Delegate with /lead-worker" data-slide-desc="Check live quotas and spawn parallel UI &amp; backend Worker sessions.">
@@ -286,7 +286,7 @@
           <div class="demo-slide-bar">
             <div class="demo-slide-caption">
               <h3 data-slide-caption-title>Sign in with ChatGPT</h3>
-              <p data-slide-caption-desc>One-click OAuth, live limits, and Codex models in your picker.</p>
+              <p data-slide-caption-desc>One-click OAuth, live Level-1 limits, and Codex models in your picker.</p>
             </div>
             <div class="demo-slide-nav">
               <button type="button" class="slide-btn" data-slide-prev aria-label="Previous demo">‹</button>
@@ -391,6 +391,14 @@
 
           <article class="provider-card">
             <div class="provider-top">
+              <h3>Custom OpenAI Endpoints</h3>
+              <span class="provider-auth">DeepSeek preset</span>
+            </div>
+            <p>Built-in DeepSeek preset with live balance, plus any OpenAI-compatible relay or keyless local server via <code>/models</code> discovery or manual IDs.</p>
+          </article>
+
+          <article class="provider-card">
+            <div class="provider-top">
               <h3>Built-in Antigravity</h3>
               <span class="provider-auth provider-auth-ok">Included</span>
             </div>
@@ -414,7 +422,7 @@
         <div class="faq-list">
           <details>
             <summary>How do I bring my own model (BYOM) or add another AI subscription to Google Antigravity?</summary>
-            <p>Install Antigravity Companion with <code>npx -y agy-companion@latest install</code>, restart Antigravity, sign in with ChatGPT or paste your API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or toggle Local Ollama on, then press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). See the full <a href="./guides/add-custom-models.html">Add Custom Models &amp; Subscriptions guide</a>.</p>
+            <p>Install Antigravity Companion with <code>npx -y agy-companion@latest install</code>, restart Antigravity, sign in with ChatGPT or paste your API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API, or the built-in DeepSeek preset), toggle Local Ollama on, or add any custom OpenAI-compatible endpoint, then press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). See the full <a href="./guides/add-custom-models.html">Add Custom Models &amp; Subscriptions guide</a>.</p>
           </details>
           <details>
             <summary>Does this replace Google AI Pro or Ultra?</summary>
