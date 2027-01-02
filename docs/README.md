@@ -33,7 +33,7 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 ## Active Proposals (`docs/proposals/`)
 
-*(No active proposals — recently implemented specs have been graduated into `docs/design/`.)*
+- [Custom Anthropic Messages Endpoints](proposals/custom-anthropic-endpoints.md) — Add an explicit Anthropic Messages protocol for custom endpoints, reuse the existing translator, preserve legacy OpenAI endpoint behavior, and define safe manual model setup.
 
 ## Visual Assets (`docs/assets/`)
 
