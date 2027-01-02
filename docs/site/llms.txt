@@ -24,8 +24,9 @@ Antigravity Companion (`agy-companion`) is **not** Google's official Google AI P
 5. **Local Ollama (keyless, `ollama_local`):** Toggle **Settings → Ollama Local** on to connect a local Ollama daemon (`http://127.0.0.1:11434`) or a remote `https://` Ollama host independently alongside Ollama Cloud; live discovery via `/api/tags` + `/api/show` (embedding-only models filtered), thinking controls, optional `num_ctx`, `(Ollama Local)` suffix, and `$0.00` usage attribution.
 6. **OpenCode Go (`auth/opencode-go.json`):** API key from `https://opencode.ai/console/go`, live `GET /v1/models` catalog refreshed every 6 hours (`(OpenCode Go)` suffix; `Kimi K3.1 Pro` and `DeepSeek V4.1 Flash` default ON), multi-API routing across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages (including `Claude Haiku 5.5`, `Qwen4 Max`, `MiniMax-M3`), prompt caching (`cache_control`) + `cache_write_tokens` tracking, and 5-hour / weekly / monthly limits on both Monitor and Settings.
 7. **Google AI Studio / Gemini API (`auth/gemini.json`):** API key from `https://aistudio.google.com/api-keys`, deterministic canonical Gemini dialect with `agyc:aistudio:v1:` thought-signature isolation and a zero-copy non-signature streaming fast-path preserving implicit prompt caching (`Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini Helium`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash`).
+8. **Custom OpenAI-Compatible Endpoints & Built-in DeepSeek Preset (`custom_endpoints`):** One-click **DeepSeek** preset (`https://api.deepseek.com/v1` with multi-turn `reasoning_content` support and live USD/CNY balance on Settings Level 1 and Level 2), plus any `/chat/completions` relay/gateway (`https://` remotely) or keyless loopback server (`http://127.0.0.1`/`localhost` for vLLM, LM Studio, llama.cpp, LiteLLM) via `GET /models` discovery or manual model IDs.
 
-*Roadmap (Coming Soon):* Microsoft Copilot and generic OpenAI-compatible endpoints (vLLM, LM Studio, OpenAI API).
+*Roadmap (Coming Soon):* Custom Anthropic Messages endpoints and Microsoft Copilot.
 
 ## Architecture, Privacy & Security
 

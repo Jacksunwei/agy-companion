@@ -97,7 +97,7 @@
         "@type": "HowToStep",
         "position": 3,
         "name": "Connect your subscriptions or API keys",
-        "text": "Sign in with ChatGPT via browser OAuth, paste an API key for OpenCode Go, Ollama Cloud, OpenRouter, or Gemini API, or toggle Local Ollama on with no key."
+        "text": "Sign in with ChatGPT via browser OAuth, paste an API key for OpenCode Go, Ollama Cloud, OpenRouter, Gemini API, or the built-in DeepSeek preset, toggle Local Ollama on with no key, or add any custom OpenAI-compatible endpoint."
       },
       {
         "@type": "HowToStep",
@@ -118,7 +118,7 @@
         "name": "How do I bring my own model (BYOM) or add a custom model in Google Antigravity?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Install Antigravity Companion with npx -y agy-companion@latest install, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or enable Local Ollama in the side panel, then press Cmd+R (Ctrl+R on Linux/Windows). Every enabled model appears directly inside Antigravity's native model picker alongside built-in Google models."
+          "text": "Install Antigravity Companion with npx -y agy-companion@latest install, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API, or the built-in DeepSeek preset), enable Local Ollama, or add any custom OpenAI-compatible endpoint in the side panel, then press Cmd+R (Ctrl+R on Linux/Windows). Every enabled model appears directly inside Antigravity's native model picker alongside built-in Google models."
         }
       },
       {
@@ -212,7 +212,7 @@
             </tr>
             <tr>
               <td>Multiple providers at the same time</td>
-              <td><span class="status status-ready">Yes (6 external + built-in)</span></td>
+              <td><span class="status status-ready">Yes (6 built-in + custom OpenAI endpoints)</span></td>
               <td>No (single endpoint)</td>
               <td>Depends on extension</td>
             </tr>
@@ -244,7 +244,7 @@ uvx --refresh agy-companion install</code></pre>
           <strong>Restart Antigravity and open the panel:</strong> Quit completely (<code>Cmd+Q</code> on macOS) and reopen it (on Windows, launch <strong>Antigravity (Companion)</strong> from the Start Menu). Then click <strong>Page menu → Plugins → Antigravity Companion</strong>.
         </li>
         <li>
-          <strong>Connect your subscriptions or API keys:</strong> Sign in with <strong>ChatGPT</strong> via browser OAuth, paste an API key for <strong>OpenCode Go</strong>, <strong>Ollama Cloud</strong>, <strong>OpenRouter</strong>, or <strong>Gemini API</strong>, or toggle <strong>Ollama Local</strong> on with no key.
+          <strong>Connect your subscriptions or API keys:</strong> Sign in with <strong>ChatGPT</strong> via browser OAuth, paste an API key for <strong>OpenCode Go</strong>, <strong>Ollama Cloud</strong>, <strong>OpenRouter</strong>, <strong>Gemini API</strong>, or the built-in <strong>DeepSeek</strong> preset (with live balance), toggle <strong>Ollama Local</strong> on with no key, or add any custom OpenAI-compatible endpoint via <code>/models</code> discovery or manual model IDs.
         </li>
         <li>
           <strong>Reload and pick a model:</strong> Press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows) to refresh Antigravity’s cached model list. Switch between built-in Google models and your connected providers per turn, or run <code>/lead-worker</code> to delegate coding and test loops to parallel Worker sessions.
@@ -264,7 +264,7 @@ uvx --refresh agy-companion install</code></pre>
       <div class="faq-list">
         <details open>
           <summary>How do I bring my own model (BYOM) or add a custom model in Google Antigravity?</summary>
-          <p>Install Antigravity Companion with <code>npx -y agy-companion@latest install</code>, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or enable Local Ollama in the side panel, then press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). Every enabled model appears directly inside Antigravity’s native model picker alongside built-in Google models.</p>
+          <p>Install Antigravity Companion with <code>npx -y agy-companion@latest install</code>, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API, or the built-in DeepSeek preset), enable Local Ollama, or add any custom OpenAI-compatible endpoint in the side panel, then press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). Every enabled model appears directly inside Antigravity’s native model picker alongside built-in Google models.</p>
         </details>
         <details>
           <summary>Can Antigravity use different models (GPT, Claude, DeepSeek, Ollama) alongside built-in Google models?</summary>

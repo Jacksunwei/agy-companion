@@ -28,7 +28,7 @@
   <meta name="twitter:image" content="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/953ffcdb2b2622be9fe1966772950074d861873e/og-image.png" />
   <meta name="twitter:image:alt" content="Antigravity Companion — 将你的 AI 订阅与本地模型接入 Google Antigravity" />
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
-  <link rel="preload" as="image" href="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c27038fa87a0c7ea8ff678fcb4ca23c543dde431/demo-zh.webp" fetchpriority="high" />
+  <link rel="preload" as="image" href="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-zh.webp" fetchpriority="high" />
   <link rel="stylesheet" href="../styles.css" />
   <script type="application/ld+json">
   {
@@ -39,7 +39,7 @@
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS, Linux, Windows",
     "inLanguage": "zh-CN",
-    "description": "轻量、纯本地的 Rust 插件，在 Google Antigravity 原生模型选择器中接入 ChatGPT Codex、OpenRouter（支持 ZDR）、Ollama Cloud、本地 Ollama、OpenCode Go 和 Gemini API，配合 /lead-worker 和只读 MCP 查额度派活，并实时追踪上下文占用、缓存命中与费用。",
+    "description": "轻量、纯本地的 Rust 插件，在 Google Antigravity 原生模型选择器中接入 ChatGPT Codex、OpenRouter（支持 ZDR）、Ollama Cloud、本地 Ollama、OpenCode Go、Gemini API 及自定义 OpenAI 兼容接口（内置 DeepSeek 预设与实时余额），配合 /lead-worker 和只读 MCP 查额度派活，并实时追踪上下文占用、缓存命中与费用。",
     "url": "https://jacksunwei.github.io/agy-companion/zh-CN/",
     "downloadUrl": "https://github.com/Jacksunwei/agy-companion/releases",
     "codeRepository": "https://github.com/Jacksunwei/agy-companion",
@@ -61,7 +61,7 @@
         "name": "怎么在 Google Antigravity 里实现 BYOM（Bring Your Own Model / 自带模型）或添加其他 AI 订阅？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "运行 npx -y agy-companion@latest install 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 Cmd+R（Ctrl+R）刷新即可。内置 Google 模型照常保留。"
+          "text": "运行 npx -y agy-companion@latest install 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API、内置 DeepSeek 预设的 Key（本地 Ollama 免 Key），或添加任意自定义 OpenAI 兼容接口，再按 Cmd+R（Ctrl+R）刷新即可。内置 Google 模型照常保留。"
         }
       },
       {
@@ -137,7 +137,7 @@
       <div class="container hero-centered">
         <h1>给 Google Antigravity 装上外挂</h1>
         <p class="lead hero-lead">
-          模型更多、额度更耐造、用量实时可见：在原生选择器里接入 ChatGPT Codex、OpenRouter、Ollama、OpenCode Go 与 <span class="nowrap">Gemini API</span>，<br class="hero-break" />
+          模型更多、额度更耐造、用量实时可见：在原生选择器里接入 ChatGPT Codex、OpenRouter、Ollama、OpenCode Go、<span class="nowrap">Gemini API</span>、DeepSeek 与自定义接口，<br class="hero-break" />
           用 /lead-worker 先查额度再派活，上下文占用、缓存命中与估算费用一目了然。
         </p>
 
@@ -159,12 +159,12 @@
       <div class="container demo-shell">
         <figure class="demo-frame">
           <img
-            src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c27038fa87a0c7ea8ff678fcb4ca23c543dde431/demo-zh.webp"
+            src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-zh.webp"
             width="1280"
             height="760"
             decoding="async"
             fetchpriority="high"
-            alt="Antigravity Companion 安装、接入多服务商、切换模型与查看实时用量完整演示"
+            alt="Antigravity Companion 安装、新版 Subscriptions 与 Pay-as-you-go 设置页（含实时额度与 DeepSeek 余额）、切换模型与查看实时用量完整演示"
           />
         </figure>
       </div>
@@ -176,48 +176,60 @@
           <button type="button" role="tab" id="demo-tab-0" aria-selected="true" aria-controls="demo-slide-0" data-slide-tab="0" class="shot-tab is-active">ChatGPT</button>
           <button type="button" role="tab" id="demo-tab-1" aria-selected="false" aria-controls="demo-slide-1" data-slide-tab="1" class="shot-tab">OpenCode Go</button>
           <button type="button" role="tab" id="demo-tab-2" aria-selected="false" aria-controls="demo-slide-2" data-slide-tab="2" class="shot-tab">Ollama Cloud</button>
-          <button type="button" role="tab" id="demo-tab-3" aria-selected="false" aria-controls="demo-slide-3" data-slide-tab="3" class="shot-tab">/lead-worker</button>
-          <button type="button" role="tab" id="demo-tab-4" aria-selected="false" aria-controls="demo-slide-4" data-slide-tab="4" class="shot-tab">估算费用</button>
-          <button type="button" role="tab" id="demo-tab-5" aria-selected="false" aria-controls="demo-slide-5" data-slide-tab="5" class="shot-tab">Token 用量</button>
-          <button type="button" role="tab" id="demo-tab-6" aria-selected="false" aria-controls="demo-slide-6" data-slide-tab="6" class="shot-tab">agyc CLI</button>
-          <button type="button" role="tab" id="demo-tab-7" aria-selected="false" aria-controls="demo-slide-7" data-slide-tab="7" class="shot-tab">agyc --hub</button>
-          <button type="button" role="tab" id="demo-tab-8" aria-selected="false" aria-controls="demo-slide-8" data-slide-tab="8" class="shot-tab">Orca</button>
+          <button type="button" role="tab" id="demo-tab-3" aria-selected="false" aria-controls="demo-slide-3" data-slide-tab="3" class="shot-tab">DeepSeek 与自定义</button>
+          <button type="button" role="tab" id="demo-tab-4" aria-selected="false" aria-controls="demo-slide-4" data-slide-tab="4" class="shot-tab">/lead-worker</button>
+          <button type="button" role="tab" id="demo-tab-5" aria-selected="false" aria-controls="demo-slide-5" data-slide-tab="5" class="shot-tab">估算费用</button>
+          <button type="button" role="tab" id="demo-tab-6" aria-selected="false" aria-controls="demo-slide-6" data-slide-tab="6" class="shot-tab">Token 用量</button>
+          <button type="button" role="tab" id="demo-tab-7" aria-selected="false" aria-controls="demo-slide-7" data-slide-tab="7" class="shot-tab">agyc CLI</button>
+          <button type="button" role="tab" id="demo-tab-8" aria-selected="false" aria-controls="demo-slide-8" data-slide-tab="8" class="shot-tab">agyc --hub</button>
+          <button type="button" role="tab" id="demo-tab-9" aria-selected="false" aria-controls="demo-slide-9" data-slide-tab="9" class="shot-tab">Orca</button>
         </div>
 
         <div class="demo-slide-frame">
-          <figure id="demo-slide-0" role="tabpanel" aria-labelledby="demo-tab-0" class="demo-slide" data-slide-title="一键登录 ChatGPT" data-slide-desc="浏览器一键授权，Codex 模型和实时额度直接出现在原生选择器里。">
+          <figure id="demo-slide-0" role="tabpanel" aria-labelledby="demo-tab-0" class="demo-slide" data-slide-title="一键登录 ChatGPT" data-slide-desc="浏览器一键授权，主页面直看实时额度，Codex 模型直接进原生选择器。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-1-chatgpt-zh.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-1-chatgpt-zh.webp"
               width="1080"
               height="660"
               loading="lazy"
               decoding="async"
-              alt="演示动图：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 刷新 Antigravity 后，在原生模型选择器里直接选到 Codex 模型"
+              alt="演示动图：在 Settings 的 Subscriptions 分组打开 OpenAI Codex，通过浏览器 OAuth 登录 ChatGPT，主页面直看实时 5h/周额度，按 Command+R 刷新后在原生模型选择器里直接选到 Codex 模型"
             />
           </figure>
-          <figure id="demo-slide-1" role="tabpanel" aria-labelledby="demo-tab-1" class="demo-slide" hidden data-slide-title="接入 OpenCode Go" data-slide-desc="填入 API Key，自动拉取最新模型列表，实时追踪 5h / 周 / 月额度。">
+          <figure id="demo-slide-1" role="tabpanel" aria-labelledby="demo-tab-1" class="demo-slide" hidden data-slide-title="接入 OpenCode Go" data-slide-desc="填入 API Key，自动拉取最新模型列表，主页面实时追踪 5h / 周 / 月额度。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-2-opencode-go-zh.webp"
-              width="1080"
-              height="660"
-              loading="lazy"
-              fetchpriority="low"
-              decoding="async"
-              alt="演示动图：在 Settings 填入 OpenCode Go API Key，看到 5 小时 / 周 / 月额度，按 Command+R 刷新后即可在原生模型选择器里选用 OpenCode Go 模型"
-            />
-          </figure>
-          <figure id="demo-slide-2" role="tabpanel" aria-labelledby="demo-tab-2" class="demo-slide" hidden data-slide-title="接入 Ollama Cloud" data-slide-desc="填入 API Key，实时看套餐与充值余额，开箱即用 4 款精选模型。">
-            <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-3-ollama-zh.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-2-opencode-go-zh.webp"
               width="1080"
               height="660"
               loading="lazy"
               fetchpriority="low"
               decoding="async"
-              alt="演示动图：在 Settings 填入 Ollama Cloud API Key，查看套餐与充值余额以及默认开启的 4 款精选模型，按 Command+R 刷新后全部出现在原生模型选择器里"
+              alt="演示动图：在 Settings 的 Subscriptions 分组打开 OpenCode Go 并填入 API Key，在详情页与主页面实时查看 5 小时 / 周 / 月额度，即可在原生模型选择器里选用 OpenCode Go 模型"
             />
           </figure>
-          <figure id="demo-slide-3" role="tabpanel" aria-labelledby="demo-tab-3" class="demo-slide" hidden data-slide-title="用 /lead-worker 拆任务" data-slide-desc="先查实时额度再派活，同时拉起前端和后端两个 Worker 并行开发。">
+          <figure id="demo-slide-2" role="tabpanel" aria-labelledby="demo-tab-2" class="demo-slide" hidden data-slide-title="接入 Ollama Cloud" data-slide-desc="填入 API Key，统一管理云端余额、4 款精选模型与本地 Ollama 开关。">
+            <img
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-3-ollama-zh.webp"
+              width="1080"
+              height="660"
+              loading="lazy"
+              fetchpriority="low"
+              decoding="async"
+              alt="演示动图：在 Settings 的 Subscriptions 分组打开 Ollama，填入 Ollama Cloud API Key 并统一管理本地 Ollama 开关，查看套餐与充值余额以及默认开启的 4 款精选模型，刷新后即可在原生模型选择器里使用"
+            />
+          </figure>
+          <figure id="demo-slide-3" role="tabpanel" aria-labelledby="demo-tab-3" class="demo-slide" hidden data-slide-title="接入 DeepSeek 与自定义接口" data-slide-desc="内置 DeepSeek 预设（含实时余额）与 /models 自动发现，支持任意 OpenAI 兼容中转或本地服务。">
+            <img
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/17006e7ea7dfc7493c296f6f28f152e29b4f087f/demo-10-deepseek-custom-zh.webp"
+              width="1080"
+              height="660"
+              loading="lazy"
+              fetchpriority="low"
+              decoding="async"
+              alt="演示动图：在 Settings 的 Pay-as-you-go 分组打开内置 DeepSeek 预设，填入 API Key，在主页面直看实时余额与已发现模型，按 Command+R 刷新后即可在原生模型选择器里选用 DeepSeek Reasoner"
+            />
+          </figure>
+          <figure id="demo-slide-4" role="tabpanel" aria-labelledby="demo-tab-4" class="demo-slide" hidden data-slide-title="用 /lead-worker 拆任务" data-slide-desc="先查实时额度再派活，同时拉起前端和后端两个 Worker 并行开发。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-4-lead-worker-zh.webp"
               width="1080"
@@ -228,7 +240,7 @@
               alt="演示动图：输入 /lead-worker 自动查询各服务商实时额度，把 UI 和后端任务分给高性价比模型，并在左侧栏拉起两个独立的 Worker 会话"
             />
           </figure>
-          <figure id="demo-slide-4" role="tabpanel" aria-labelledby="demo-tab-4" class="demo-slide" hidden data-slide-title="在 Usage 看估算费用与省了多少" data-slide-desc="按 7 天 / 30 天查看按官网价折算的费用、缓存省下的开销，并按服务商 / 项目 / 模型拆解。">
+          <figure id="demo-slide-5" role="tabpanel" aria-labelledby="demo-tab-5" class="demo-slide" hidden data-slide-title="在 Usage 看估算费用与省了多少" data-slide-desc="按 7 天 / 30 天查看按官网价折算的费用、缓存省下的开销，并按服务商 / 项目 / 模型拆解。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage-zh.webp"
               width="1080"
@@ -239,7 +251,7 @@
               alt="演示动图：打开 Usage 标签页，高亮展示 7 天 / 30 天按官网价折算的费用、缓存省下的开销，以及按服务商 / 项目 / 模型拆解"
             />
           </figure>
-          <figure id="demo-slide-5" role="tabpanel" aria-labelledby="demo-tab-5" class="demo-slide" hidden data-slide-title="看清 Token 消耗与缓存命中" data-slide-desc="按 7 天 / 30 天查看 Token 总量、Prompt 缓存命中率，以及各模型占比。">
+          <figure id="demo-slide-6" role="tabpanel" aria-labelledby="demo-tab-6" class="demo-slide" hidden data-slide-title="看清 Token 消耗与缓存命中" data-slide-desc="按 7 天 / 30 天查看 Token 总量、Prompt 缓存命中率，以及各模型占比。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-6-tokens-zh.webp"
               width="1080"
@@ -250,7 +262,7 @@
               alt="演示动图：切换到 Token 用量视图，高亮展示 7 天 / 30 天 Token 总量、89% 缓存命中率以及各模型消耗占比"
             />
           </figure>
-          <figure id="demo-slide-6" role="tabpanel" aria-labelledby="demo-tab-6" class="demo-slide" hidden data-slide-title="在终端直接使用 agyc" data-slide-desc="用 agyc 代替 agy，直接在 CLI 里选用 OpenCode Go 的 DeepSeek V4.1 Flash，无需修改 shell 配置。">
+          <figure id="demo-slide-7" role="tabpanel" aria-labelledby="demo-tab-7" class="demo-slide" hidden data-slide-title="在终端直接使用 agyc" data-slide-desc="用 agyc 代替 agy，直接在 CLI 里选用 OpenCode Go 的 DeepSeek V4.1 Flash，无需修改 shell 配置。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp"
               width="960"
@@ -261,7 +273,7 @@
               alt="演示动图：在终端运行 agyc，通过 /model 选择 DeepSeek V4.1 Flash (OpenCode Go) (High)，共享本地代理直接对话且无需修改 shell 配置"
             />
           </figure>
-          <figure id="demo-slide-7" role="tabpanel" aria-labelledby="demo-tab-7" class="demo-slide" hidden data-slide-title="用 agyc --hub 启动浏览器 Web UI" data-slide-desc="在浏览器里直接用 OpenCode Go 的 DeepSeek V4.1 Flash 对话；配合 agy-companion ui 管理模型与服务商。">
+          <figure id="demo-slide-8" role="tabpanel" aria-labelledby="demo-tab-8" class="demo-slide" hidden data-slide-title="用 agyc --hub 启动浏览器 Web UI" data-slide-desc="在浏览器里直接用 OpenCode Go 的 DeepSeek V4.1 Flash 对话；配合 agy-companion ui 管理模型与服务商。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-8-agyc-hub.webp"
               width="1140"
@@ -272,7 +284,7 @@
               alt="演示动图：在 agyc --hub 浏览器 Web UI 的原生模型选择器中选用 DeepSeek V4.1 Flash (OpenCode Go) High 并实时流式对话"
             />
           </figure>
-          <figure id="demo-slide-8" role="tabpanel" aria-labelledby="demo-tab-8" class="demo-slide" hidden data-slide-title="在 Orca 中使用 agyc" data-slide-desc="在 Orca 设置里把 Antigravity Command 设为 ~/.local/bin/agyc，直接选用在 agy-companion ui 里配置的任意模型，多 worktree 共享本地代理。">
+          <figure id="demo-slide-9" role="tabpanel" aria-labelledby="demo-tab-9" class="demo-slide" hidden data-slide-title="在 Orca 中使用 agyc" data-slide-desc="在 Orca 设置里把 Antigravity Command 设为 ~/.local/bin/agyc，直接选用在 agy-companion ui 里配置的任意模型，多 worktree 共享本地代理。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/a756cb729d3e23f81719d1c535ebce66645d325d/demo-9-orca-agyc-zh.webp"
               width="1040"
@@ -287,11 +299,11 @@
           <div class="demo-slide-bar">
             <div class="demo-slide-caption">
               <h3 data-slide-caption-title>一键登录 ChatGPT</h3>
-              <p data-slide-caption-desc>浏览器一键授权，Codex 模型和实时额度直接出现在原生选择器里。</p>
+              <p data-slide-caption-desc>浏览器一键授权，主页面直看实时额度，Codex 模型直接进原生选择器。</p>
             </div>
             <div class="demo-slide-nav">
               <button type="button" class="slide-btn" data-slide-prev aria-label="上一个演示">‹</button>
-              <span class="slide-counter" data-slide-counter aria-live="polite">1 / 9</span>
+              <span class="slide-counter" data-slide-counter aria-live="polite">1 / 10</span>
               <button type="button" class="slide-btn" data-slide-next aria-label="下一个演示">›</button>
             </div>
           </div>
@@ -320,7 +332,7 @@
               <h3>只「接进来」，绝不「导出去」</h3>
               <span class="provider-auth">自有账号</span>
             </div>
-            <p>只把你自己的 ChatGPT、Ollama、OpenRouter、OpenCode Go 和 Gemini API 接进原生选择器，绝不把 Antigravity 后端转给第三方工具用。</p>
+            <p>只把你自己的 ChatGPT、Ollama、OpenRouter、OpenCode Go、Gemini API 与自定义 OpenAI 兼容接口（含 DeepSeek 预设）接进原生选择器，绝不把 Antigravity 后端转给第三方工具用。</p>
           </article>
 
           <article class="provider-card">
@@ -392,6 +404,14 @@
 
           <article class="provider-card">
             <div class="provider-top">
+              <h3>自定义 OpenAI 接口</h3>
+              <span class="provider-auth">内置 DeepSeek 预设</span>
+            </div>
+            <p>支持一键接入 DeepSeek（含实时余额），或通过 <code>/models</code> 自动发现 / 手动模型 ID 接入任意兼容中转与本地服务。</p>
+          </article>
+
+          <article class="provider-card">
+            <div class="provider-top">
               <h3>Antigravity 内置模型</h3>
               <span class="provider-auth provider-auth-ok">免配置</span>
             </div>
@@ -415,7 +435,7 @@
         <div class="faq-list">
           <details>
             <summary>怎么在 Google Antigravity 里实现 BYOM（Bring Your Own Model / 自带模型）或添加其他 AI 订阅？</summary>
-            <p>运行 <code>npx -y agy-companion@latest install</code> 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 <code>⌘R</code>（<code>Ctrl+R</code>）刷新即可。详见<a href="./guides/add-custom-models.html">添加自定义模型与第三方订阅指南</a>。</p>
+            <p>运行 <code>npx -y agy-companion@latest install</code> 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API、内置 DeepSeek 预设的 Key（本地 Ollama 免 Key），或添加任意自定义 OpenAI 兼容接口，再按 <code>⌘R</code>（<code>Ctrl+R</code>）刷新即可。详见<a href="./guides/add-custom-models.html">添加自定义模型与第三方订阅指南</a>。</p>
           </details>
           <details>
             <summary>会顶掉我原有的 Google Antigravity 内置模型套餐吗？</summary>
