@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use companion_core::{
-    RoutingEffort, SecretString, WakeDetector, is_placeholder_api_key, sanitize_model_display_name,
+    RoutingEffort, SecretString, WakeDetector, is_placeholder_api_key,
     validate_custom_endpoint_api_key, validate_custom_endpoint_id,
     validate_custom_endpoint_model_slug, validate_custom_model_id,
 };
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
+use super::discovery_schema::{extract_model_metadata, extract_models_array};
 use super::url::{build_custom_openai_endpoint_url, normalize_custom_openai_base_url};
 use crate::ProviderError;
 use crate::chat_completions::{read_bounded_body_strict, sanitize_chat_reqwest_error};
@@ -30,7 +31,6 @@ pub const MAX_CUSTOM_DISCOVERY_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of discovered chat models returned per custom endpoint.
 pub const MAX_DISCOVERED_CUSTOM_MODELS: usize = 512;
 
-const MAX_REASONABLE_CONTEXT_WINDOW: u64 = 100_000_000;
 const NON_CHAT_MODEL_TOKENS: &[&str] = &[
     "embedding",
     "embed",
@@ -144,14 +144,7 @@ pub(crate) fn parse_custom_models_response(
     body: &[u8],
 ) -> Option<Vec<DiscoveredCustomModel>> {
     let parsed: Value = serde_json::from_slice(body).ok()?;
-    let items = match &parsed {
-        Value::Array(arr) => arr,
-        Value::Object(obj) => obj
-            .get("data")
-            .and_then(Value::as_array)
-            .or_else(|| obj.get("models").and_then(Value::as_array))?,
-        _ => return None,
-    };
+    let items = extract_models_array(&parsed)?;
 
     let mut seen = HashSet::with_capacity(items.len().min(MAX_DISCOVERED_CUSTOM_MODELS));
     let mut out = Vec::with_capacity(items.len().min(MAX_DISCOVERED_CUSTOM_MODELS));
@@ -159,7 +152,7 @@ pub(crate) fn parse_custom_models_response(
     for item in items {
         let (
             raw_id,
-            raw_display,
+            sanitized_display,
             context_window,
             max_output_tokens,
             supports_images,
@@ -168,81 +161,18 @@ pub(crate) fn parse_custom_models_response(
         ) = match item {
             Value::String(s) => (s.trim(), None, None, None, None, Vec::new(), None),
             Value::Object(obj) => {
-                let Some(id) = obj
-                    .get("id")
-                    .or_else(|| obj.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                else {
+                let Some(meta) = extract_model_metadata(obj) else {
                     continue;
                 };
-                let display = obj
-                    .get("display_name")
-                    .or_else(|| obj.get("displayName"))
-                    .or_else(|| obj.get("name"))
-                    .and_then(Value::as_str);
-                let ctx = obj
-                    .get("context_window")
-                    .or_else(|| obj.get("context_length"))
-                    .or_else(|| obj.get("max_context_length"))
-                    .or_else(|| obj.get("max_model_len"))
-                    .and_then(Value::as_u64)
-                    .filter(|&n| n > 0 && n <= MAX_REASONABLE_CONTEXT_WINDOW);
-                let max_out = obj
-                    .get("max_output_tokens")
-                    .or_else(|| obj.get("max_completion_tokens"))
-                    .or_else(|| {
-                        obj.get("top_provider")
-                            .and_then(Value::as_object)
-                            .and_then(|tp| tp.get("max_completion_tokens"))
-                    })
-                    .and_then(Value::as_u64)
-                    .filter(|&n| n > 0 && n <= MAX_REASONABLE_CONTEXT_WINDOW);
-                let modalities_arr = obj
-                    .get("input_modalities")
-                    .and_then(Value::as_array)
-                    .or_else(|| {
-                        obj.get("architecture")
-                            .and_then(Value::as_object)
-                            .and_then(|arch| arch.get("input_modalities"))
-                            .and_then(Value::as_array)
-                    });
-                let images = modalities_arr.and_then(|arr| {
-                    let has_any = arr.iter().any(|v| v.as_str().is_some());
-                    if !has_any {
-                        None
-                    } else {
-                        Some(arr.iter().any(|v| {
-                            v.as_str()
-                                .is_some_and(|s| s.trim().eq_ignore_ascii_case("image"))
-                        }))
-                    }
-                });
-                let effort_obj = obj.get("effort").and_then(Value::as_object);
-                let raw_levels = effort_obj
-                    .and_then(|e| e.get("supported_levels"))
-                    .and_then(Value::as_array)
-                    .or_else(|| {
-                        obj.get("supported_reasoning_efforts")
-                            .and_then(Value::as_array)
-                    });
-                let mut levels = Vec::new();
-                if let Some(arr) = raw_levels {
-                    for entry in arr {
-                        if let Some(raw_eff) = entry.as_str()
-                            && let Some(parsed) = RoutingEffort::parse_ci(raw_eff.trim())
-                            && !levels.contains(&parsed)
-                        {
-                            levels.push(parsed);
-                        }
-                    }
-                }
-                let def_eff = effort_obj
-                    .and_then(|e| e.get("default_level"))
-                    .and_then(Value::as_str)
-                    .and_then(|s| RoutingEffort::parse_ci(s.trim()))
-                    .filter(|d| !levels.is_empty() && levels.contains(d));
-                (id, display, ctx, max_out, images, levels, def_eff)
+                (
+                    meta.raw_id,
+                    meta.sanitized_display_name,
+                    meta.context_window,
+                    meta.max_output_tokens,
+                    meta.supports_images,
+                    meta.effort_levels,
+                    meta.default_effort,
+                )
             }
             _ => continue,
         };
@@ -260,9 +190,7 @@ pub(crate) fn parse_custom_models_response(
             continue;
         }
 
-        let display_name = raw_display
-            .and_then(sanitize_model_display_name)
-            .filter(|name| name != &clean_id);
+        let display_name = sanitized_display.filter(|name| name != &clean_id);
 
         out.push(DiscoveredCustomModel {
             id: clean_id,

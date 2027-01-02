@@ -1653,3 +1653,245 @@ fn custom_openai_session_id_header_default_custom_and_disabled() {
             .is_empty()
     );
 }
+
+#[test]
+fn discovery_parses_magpie_payload_and_all_declarative_schema_fallback_tiers() {
+    // 1. Sanitized Magpie / Codex-style gateway payload from GitHub #445
+    let magpie_payload = serde_json::to_vec(&json!({
+        "data": [
+            {
+                "id": "example/reasoning-model",
+                "display_name": "Example Reasoning Model",
+                "context_window": 272000,
+                "max_output_tokens": 128000,
+                "modalities": {
+                    "input": ["text", "image"]
+                },
+                "reasoning": true,
+                "reasoning_levels": ["low", "medium", "high", "xhigh", "max"],
+                "supported_parameters": ["tools", "tool_choice", "reasoning"],
+                "supported_reasoning_levels": [
+                    { "effort": "low" },
+                    { "effort": "medium" },
+                    { "effort": "high" },
+                    { "effort": "xhigh" },
+                    { "effort": "max" }
+                ]
+            }
+        ]
+    }))
+    .unwrap();
+    let magpie = parse_custom_models_response("magpie", &magpie_payload).unwrap();
+    assert_eq!(
+        magpie,
+        vec![DiscoveredCustomModel {
+            id: "example/reasoning-model".to_string(),
+            display_name: Some("Example Reasoning Model".to_string()),
+            context_window: Some(272_000),
+            max_output_tokens: Some(128_000),
+            supports_images: Some(true),
+            effort_levels: vec![
+                RoutingEffort::Low,
+                RoutingEffort::Medium,
+                RoutingEffort::High,
+                RoutingEffort::XHigh,
+                RoutingEffort::Max,
+            ],
+            default_effort: None,
+        }]
+    );
+
+    // 2. Envelope edge cases: `data: []` is authoritative empty catalog; `data: null` falls through to `models`
+    let empty_data = serde_json::to_vec(&json!({
+        "data": [],
+        "models": [{ "id": "should-not-be-read" }]
+    }))
+    .unwrap();
+    assert_eq!(
+        parse_custom_models_response("gw", &empty_data),
+        Some(vec![])
+    );
+
+    let null_data = serde_json::to_vec(&json!({
+        "data": null,
+        "models": [{ "id": "from-models-fallback" }]
+    }))
+    .unwrap();
+    let from_models = parse_custom_models_response("gw", &null_data).unwrap();
+    assert_eq!(from_models.len(), 1);
+    assert_eq!(from_models[0].id, "from-models-fallback");
+
+    // 3. `supports_images` precedence, MIME variants, blank-string fallthrough, and bare `image/` rejection
+    let modalities_payload = serde_json::to_vec(&json!({
+        "data": [
+            {
+                // Authoritative tier 1 (`["text"]`) stops with Some(false) even when lower tiers include image
+                "id": "mod-tier1-false",
+                "input_modalities": ["text"],
+                "architecture": { "input_modalities": ["text", "image"] },
+                "modalities": { "input": ["image/png"] }
+            },
+            {
+                // Tier 1 blank/non-string falls through to tier 2 (`architecture.input_modalities`)
+                "id": "mod-tier2-mime",
+                "input_modalities": ["", "   ", null, 123],
+                "architecture": { "input_modalities": ["text", "  IMAGE/PNG  "] },
+                "modalities": { "input": ["text"] }
+            },
+            {
+                // Tiers 1 & 2 empty -> falls through to tier 3 (`modalities.input`) with `image/*`
+                "id": "mod-tier3-wildcard",
+                "input_modalities": [],
+                "architecture": { "input_modalities": ["  "] },
+                "modalities": { "input": ["text", "image/*"] }
+            },
+            {
+                // Bare `image/` and `image-generation` are NOT image modalities -> Some(false)
+                "id": "mod-bare-slash-rejected",
+                "modalities": { "input": ["text", "image/", "image-generation"] }
+            },
+            {
+                // All tiers empty/invalid -> None
+                "id": "mod-all-empty",
+                "input_modalities": [],
+                "architecture": { "input_modalities": [null] },
+                "modalities": { "input": [""] }
+            }
+        ]
+    }))
+    .unwrap();
+    let mods = parse_custom_models_response("gw", &modalities_payload).unwrap();
+    assert_eq!(mods[0].supports_images, Some(false));
+    assert_eq!(mods[1].supports_images, Some(true));
+    assert_eq!(mods[2].supports_images, Some(true));
+    assert_eq!(mods[3].supports_images, Some(false));
+    assert_eq!(mods[4].supports_images, None);
+
+    // 4. `effort_levels` and `default_effort` precedence, mixed object/string entries, unknown filtering, dedup, and fallthrough
+    let effort_payload = serde_json::to_vec(&json!({
+        "data": [
+            {
+                // Tier 1 `effort.supported_levels` overrides lower tiers; tier 1 `effort.default_level` wins
+                "id": "eff-tier1",
+                "effort": { "supported_levels": ["low", "high"], "default_level": "low" },
+                "supported_reasoning_efforts": ["medium"],
+                "reasoning_levels": ["max"],
+                "default_reasoning_effort": "high"
+            },
+            {
+                // Tier 1 empty/unknown falls through to tier 2 `supported_reasoning_efforts`;
+                // `effort.default_level` not in resolved levels falls through to `default_reasoning_effort`
+                "id": "eff-tier2",
+                "effort": { "supported_levels": ["auto", "invalid"], "default_level": "max" },
+                "supported_reasoning_efforts": ["minimal", "MEDIUM", "minimal"],
+                "reasoning_levels": ["high"],
+                "default_reasoning_effort": "medium",
+                "default_reasoning_level": "minimal"
+            },
+            {
+                // Tiers 1 & 2 empty -> falls through to tier 3 `reasoning_levels`;
+                // `default_reasoning_effort` unparseable -> falls through to `default_reasoning_level`
+                "id": "eff-tier3",
+                "effort": { "supported_levels": [] },
+                "supported_reasoning_efforts": [],
+                "reasoning_levels": ["  LOW ", "xhigh", "unknown", "low"],
+                "default_reasoning_effort": "auto",
+                "default_reasoning_level": "XHIGH"
+            },
+            {
+                // Tiers 1-3 absent/empty -> falls through to tier 4 `supported_reasoning_levels`
+                // with mixed `{ "effort": ... }` objects (extra fields ignored) + bare strings + dedup
+                "id": "eff-tier4-mixed",
+                "reasoning_levels": ["unknown"],
+                "supported_reasoning_levels": [
+                    { "effort": "low", "description": "fast" },
+                    "HIGH",
+                    { "effort": "low" },
+                    { "effort": "auto" },
+                    { "missing_key": "medium" },
+                    42,
+                    "max"
+                ],
+                "default_reasoning_level": "high"
+            },
+            {
+                // Empty resolved `effort_levels` forces `default_effort` to None
+                "id": "eff-empty",
+                "supported_reasoning_levels": [{ "effort": "unsupported" }],
+                "effort": { "default_level": "high" },
+                "default_reasoning_effort": "high",
+                "default_reasoning_level": "high"
+            }
+        ]
+    }))
+    .unwrap();
+    let effs = parse_custom_models_response("gw", &effort_payload).unwrap();
+    assert_eq!(
+        effs[0].effort_levels,
+        vec![RoutingEffort::Low, RoutingEffort::High]
+    );
+    assert_eq!(effs[0].default_effort, Some(RoutingEffort::Low));
+
+    assert_eq!(
+        effs[1].effort_levels,
+        vec![RoutingEffort::Minimal, RoutingEffort::Medium]
+    );
+    assert_eq!(effs[1].default_effort, Some(RoutingEffort::Medium));
+
+    assert_eq!(
+        effs[2].effort_levels,
+        vec![RoutingEffort::Low, RoutingEffort::XHigh]
+    );
+    assert_eq!(effs[2].default_effort, Some(RoutingEffort::XHigh));
+
+    assert_eq!(
+        effs[3].effort_levels,
+        vec![RoutingEffort::Low, RoutingEffort::High, RoutingEffort::Max]
+    );
+    assert_eq!(effs[3].default_effort, Some(RoutingEffort::High));
+
+    assert!(effs[4].effort_levels.is_empty());
+    assert_eq!(effs[4].default_effort, None);
+
+    // 5. Numeric & string per-candidate validation + models.dev / OpenCode `limit.{context,output}` lowest-priority fallback
+    let limits_payload = serde_json::to_vec(&json!({
+        "data": [
+            {
+                // `id: ""` falls through to `name`; `display_name: null` falls through to `displayName`;
+                // `context_window: 0` and `context_length: null` fall through to `limit.context`;
+                // `max_output_tokens: 999999999` (out of range) falls through to `limit.output`
+                "id": "   ",
+                "name": "opencode-model",
+                "display_name": null,
+                "displayName": "OpenCode Model",
+                "context_window": 0,
+                "context_length": null,
+                "max_context_length": "128000",
+                "max_model_len": -1,
+                "max_output_tokens": 200_000_000,
+                "max_completion_tokens": 0,
+                "top_provider": { "max_completion_tokens": null },
+                "limit": { "context": 200_000, "output": 64_000 },
+                "modalities": { "input": ["text", "image/jpeg"] }
+            },
+            {
+                // Higher-priority `top_provider.max_completion_tokens` and `max_model_len` beat `limit.*`
+                "id": "precedence-model",
+                "max_model_len": 131_072,
+                "top_provider": { "max_completion_tokens": 16_384 },
+                "limit": { "context": 999_999, "output": 99_999 }
+            }
+        ]
+    }))
+    .unwrap();
+    let lims = parse_custom_models_response("oc", &limits_payload).unwrap();
+    assert_eq!(lims[0].id, "opencode-model");
+    assert_eq!(lims[0].display_name.as_deref(), Some("OpenCode Model"));
+    assert_eq!(lims[0].context_window, Some(200_000));
+    assert_eq!(lims[0].max_output_tokens, Some(64_000));
+    assert_eq!(lims[0].supports_images, Some(true));
+
+    assert_eq!(lims[1].id, "precedence-model");
+    assert_eq!(lims[1].context_window, Some(131_072));
+    assert_eq!(lims[1].max_output_tokens, Some(16_384));
+}
