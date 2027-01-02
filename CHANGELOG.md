@@ -4,6 +4,15 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2027-01-01
+
+### Added
+- **Broader `/models` metadata discovery for Custom Endpoints** — Model discovery now parses `modalities.input` (including `image/*` MIME types), `reasoning_levels`, `supported_reasoning_levels`, `default_reasoning_effort` / `default_reasoning_level`, and `limit.context` / `limit.output` via a deterministic fallback chain, so gateways such as Magpie and models.dev/OpenCode routers automatically expose thinking-effort submenus and image attachments in Antigravity ([#445](https://github.com/Jacksunwei/agy-companion/issues/445), [#446](https://github.com/Jacksunwei/agy-companion/pull/446)).
+
+### Fixed
+- **Settings Detail header & banner spacing** — Top status banners (such as *Model list updated*) no longer collide with the sticky `< Settings` detail header bar across narrow, default, and wide panel widths ([#447](https://github.com/Jacksunwei/agy-companion/pull/447)).
+- **Windows usage database resilience** — Handled transient Windows `DELETE_PENDING` file locks cleanly when rotating or cleaning up local sidecar usage databases ([#444](https://github.com/Jacksunwei/agy-companion/pull/444)).
+
 ## [1.4.0] - 2027-01-01
 
 A redesigned **Master → Detail Settings** experience organized into **Subscriptions** and **Pay-as-you-go**, with first-class **DeepSeek** placement and live **DeepSeek account balance** tracking.
@@ -371,7 +380,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Jacksunwei/agy-companion/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.1...v1.2.2
