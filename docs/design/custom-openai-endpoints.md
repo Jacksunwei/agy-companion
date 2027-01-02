@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-29
+last_verified: 2027-01-02
 ---
 
 # Generic OpenAI-Compatible Custom Endpoints (`custom_endpoints`)
@@ -37,7 +37,7 @@ Every layer upholds [`docs/CHARTER.md`](../CHARTER.md) (`C1`–`C5`) and [`AGENT
 
 | Rule | Enforcement for Custom Endpoints |
 | --- | --- |
-| **`C1` / `S9` Zero content retention** | Never store, trace, cache, or log prompts, completions, `reasoning_content`, tool payloads, or raw upstream error bodies containing model output. Discovered `/models` metadata holds only structural fields (`id`, optional display name, optional context window). Non-2xx discovery/test responses sanitize to HTTP status codes and fixed/categorized diagnostics only. |
+| **`C1` / `S9` Zero content retention** | Never store, trace, cache, or log prompts, completions, `reasoning_content`, tool payloads, or raw upstream error bodies containing model output. Discovered `/models` metadata holds only fixed structural fields (`id`, optional `display_name`, `context_window`, `max_output_tokens`, `supports_images`, `effort_levels`, `default_effort`) — never descriptions, prompts, arbitrary JSON blobs, or extra object fields. Non-2xx discovery/test responses sanitize to HTTP status codes and fixed/categorized diagnostics only. |
 | **`C2` / `S1` Loopback-only proxy** | Proxy and Sidecar UI bind strictly to `127.0.0.1` / `localhost`. |
 | **`C3` / `S2` Secret isolation & redaction** | Optional per-endpoint API keys reside exclusively in `<config_dir>/auth/custom-<endpoint_id>.json` (`0700` `auth/`, `0600` atomic regular file via `fs_safe`), never in `config.json`, `SettingsSnapshot`, logs, or errors. `RedactedCustomEndpointConfig` exposes only `api_key_configured: bool` and `api_key_hint: Option<String>`. UI draft keys are cleared from memory immediately on Save, Cancel, or Remove. |
 | **`C4` / `S3` Upstream auth & SSRF bounds** | Send `Authorization: Bearer <key>` header only (omitted on keyless endpoints; never `?key=`). Remote endpoints MUST use `https://`; `http://` is allowed ONLY for literal loopback hosts `127.0.0.1` and `localhost` (`[::1]` rejected per `validate_upstream_url`). Reject userinfo, query strings, fragments, `\`, `..`, non-tuple origins, and HTTP redirects (`Policy::none()`). Loopback clients set `.no_proxy()`. Retry only read-only `GET /models` or test probes on pre-commit connect errors; never retry `POST /chat/completions` mid-stream. |
@@ -140,10 +140,45 @@ Many OpenAI-compatible gateways serve under non-`/v1` base paths. `crates/compan
 ### 5.2 `/models` Discovery, Filtering & Manual Fallback
 
 - `GET {normalized_base_url}/models` (`<= 15s` timeout, `<= 2 MiB` bounded body, optional Bearer token, single pre-commit connect retry):
-  - **`200 OK`:** Tolerant parser accepting `{ "data": [...] }`, `{ "models": [...] }`, or top-level `[...]` of objects or strings. Filters obvious non-chat models via case-insensitive ID heuristics (`embedding`/`embed`, `whisper`, `tts`, `dall-e`, `moderation`, `rerank`, `text-similarity`, `babbage-002`, `davinci-002`), validates each ID with `validate_custom_model_id` and slug budget, deduplicates, and caps at `512` results.
+  - **`200 OK`:** Tolerant, declarative parser (`crates/companion-providers/src/custom_openai/discovery_schema.rs`) accepting `{ "data": [...] }`, `{ "models": [...] }`, or top-level `[...]` of objects or strings. Filters obvious non-chat models via case-insensitive ID heuristics (`embedding`/`embed`, `whisper`, `tts`, `dall-e`, `moderation`, `rerank`, `text-similarity`, `babbage-002`, `davinci-002`), validates each ID with `validate_custom_model_id` and slug budget, deduplicates, and caps at `512` results.
   - **`401` / `403`:** Fails with sanitized authentication error (`"Authentication failed (HTTP 401/403) — check API key"`).
   - **`404` / `405` / `501` or unrecognized `200` schema:** Returns `Ok(CustomModelsDiscoveryOutcome { supported: false, models: vec![], message: Some(...), ... })` so UI/users fall back seamlessly to `manual_models` without blocking endpoint creation.
 - **Test Connection (`test_custom_endpoint_connection`):** Probes `GET /models`. If `404`/`405`/`501` and a `probe_model` is provided, runs a minimal non-stream `max_tokens: 1` probe; otherwise reports HTTP reachability with `discovery_supported: false` and a non-blocking manual-entry hint.
+
+#### Envelope & Item Parsing Rules
+
+- **Top-level envelope precedence:** `1.` `[...]` (bare JSON array) → `2.` `data: [...]` → `3.` `models: [...]`. A non-array `data` value (e.g., `data: null`) falls through to `models`; a valid empty array (`data: []`) stops and returns an empty catalog (`supported: true`, `models: []`). Any other JSON shape returns `None` (`supported: false`, manual fallback).
+- **Item types:** Bare JSON `string` (trimmed model ID only; all metadata defaults to absent) or JSON `object`. Other JSON element types are skipped.
+- **Per-candidate validation:** Every field evaluates validity *inside* each candidate slot rather than stopping on mere key presence. `null`, wrong JSON types, `0`/negative/out-of-range numbers, whitespace-only strings, and empty or unparseable arrays all fall through cleanly to the next candidate.
+
+#### Metadata Field Precedence & Edge-Case Semantics
+
+| Field | Precedence (`1st → ... → fallback`) | Value Filter & Normalization | Empty / Unparseable Fallthrough |
+| --- | --- | --- | --- |
+| `id` | `id` → `name` | Trimmed non-empty string; skip item if missing/empty | First valid non-empty string |
+| `display_name` | `display_name` → `displayName` → `name` | First candidate yielding `Some(sanitized)` via `sanitize_model_display_name`, then `.filter(\|n\| n != &clean_id)` | `null`, non-string, or blank string falls through |
+| `context_window` | `context_window` → `context_length` → `max_context_length` → `max_model_len` → `limit.context` | `u64` in `1..=100_000_000` | `null`, non-integer, `0`, negative, or out-of-range falls through |
+| `max_output_tokens` | `max_output_tokens` → `max_completion_tokens` → `top_provider.max_completion_tokens` → `limit.output` | `u64` in `1..=100_000_000` | `null`, non-integer, `0`, negative, or out-of-range falls through |
+| `supports_images` | `input_modalities` → `architecture.input_modalities` → `modalities.input` | Ignore non-strings and whitespace-only strings (`""`, `"  "`). If `>= 1` non-empty trimmed string exists, returns `Some(true)` if any matches `"image"` or `"image/<non-empty>"` case-insensitively (UTF-8 safe prefix check aligned with `crates/companion-core/src/opencode_go/mod.rs:365`, rejecting bare `"image/"`); otherwise `Some(false)` | `[]`, non-array, or array with zero non-empty strings falls through; `>= 1` non-empty string is authoritative (e.g., `["text"]` stops with `Some(false)`); all miss → `None` |
+| `effort_levels` | `effort.supported_levels` (`string[]`) → `supported_reasoning_efforts` (`string[]`) → `reasoning_levels` (`string[]`) → `supported_reasoning_levels` (`{ "effort": string }[]` or bare `string[]`, mixed allowed) | Trim + `RoutingEffort::parse_ci` (`off\|on\|minimal\|low\|medium\|high\|xhigh\|max`), deduplicated preserving first-seen order; extra object fields ignored (`C1`/`S9`) | `[]`, non-array, or array with zero valid `RoutingEffort` entries falls through; mixed valid/invalid arrays keep valid entries and stop; all miss → `[]` |
+| `default_effort` | `effort.default_level` → `default_reasoning_effort` → `default_reasoning_level` | Trim + `RoutingEffort::parse_ci`; must satisfy `!effort_levels.is_empty() && effort_levels.contains(&d)` | When `effort_levels` is empty, resolves immediately to `None`; otherwise missing, unparseable, or not in resolved `effort_levels` falls through; all miss → `None` |
+
+#### Provider / Gateway Schema Matrix
+
+| Provider / Gateway | Envelope | Context / Max Out | Modalities | Effort / Reasoning |
+| --- | --- | --- | --- | --- |
+| OpenAI official (`/v1/models`) | `data[]` | Not advertised in standard `/v1/models` (manual/override) | Not advertised | Not advertised |
+| OpenRouter | `data[]` | `context_length`, `top_provider.max_completion_tokens` | `architecture.input_modalities` | `supported_reasoning_efforts` (where exposed) |
+| models.dev / OpenCode / AI SDK | `models[]` or `data[]` | `limit.context`, `limit.output` | `modalities.input` (`"image"`, `"image/png"`) | `effort.supported_levels`, `effort.default_level` |
+| Magpie / Codex-style gateways (#445) | `data[]` | `context_window`, `max_output_tokens` | `modalities.input` | `reasoning_levels` (`string[]`), `supported_reasoning_levels` (`{ "effort": string }[]`), `default_reasoning_effort` / `default_reasoning_level` |
+| vLLM / llama.cpp / LM Studio / LiteLLM / DeepSeek | `data[]` (or bare `[]`) | `max_model_len` (vLLM), `max_context_length` (llama.cpp / others), `max_completion_tokens` (LiteLLM) | `input_modalities` (when exposed) | `supported_reasoning_efforts` / `effort.*` (when exposed) |
+
+#### Extensibility Guide (Adding a Schema Dialect or Field Alias)
+
+1. **Register declaratively:** Add one ordered entry to the relevant extractor table in `crates/companion-providers/src/custom_openai/discovery_schema.rs` (avoid ad-hoc nested `.or_else()` chains inside `discovery.rs`).
+2. **Choose a precedence slot:** Preserve existing tier ordering so existing gateways never silently change resolution. Append new gateway-specific aliases at the **lowest** priority unless superseding a canonical upstream contract (and document the rationale in this table).
+3. **Add owning unit tests:** Cover the new alias in `crates/companion-providers/src/custom_openai/tests.rs` with: (a) a sanitized representative payload, (b) precedence verification against adjacent tiers, (c) empty/null/unparseable fallthrough, (d) mixed valid/invalid arrays (where applicable), and (e) deduplication / case-insensitive matching.
+4. **Preserve `C1`/`S9`:** Extract only fixed structural metadata fields listed above. Never retain model descriptions, system prompts, arbitrary extra object fields, raw JSON blobs, or upstream HTTP error bodies.
 
 ---
 

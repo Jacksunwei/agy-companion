@@ -1,4 +1,5 @@
 pub mod discovery;
+mod discovery_schema;
 pub mod url;
 
 #[cfg(test)]
