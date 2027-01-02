@@ -108,8 +108,6 @@ pub struct UiServerOptions {
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) trust_loopback_codex_quota_fixture: bool,
     #[cfg(test)]
-    pub(crate) agy_summaries_cache_ttl_override: Option<Duration>,
-    #[cfg(test)]
     pub(crate) agy_summaries_clock_override: Option<Arc<dyn companion_core::Clock>>,
     #[cfg(test)]
     pub(crate) deepseek_balance_url_override: Option<String>,
@@ -181,8 +179,6 @@ impl Default for UiServerOptions {
             local_ollama_catalog: None,
             #[cfg(all(test, feature = "sqlite"))]
             trust_loopback_codex_quota_fixture: false,
-            #[cfg(test)]
-            agy_summaries_cache_ttl_override: None,
             #[cfg(test)]
             agy_summaries_clock_override: None,
             #[cfg(test)]

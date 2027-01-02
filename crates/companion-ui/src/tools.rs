@@ -1255,12 +1255,7 @@ impl CompanionUiServer {
         let agy_summaries_cache = std::sync::Arc::clone(&self.agy_summaries_cache);
         #[cfg(feature = "sqlite")]
         let agy_summaries_clock = std::sync::Arc::clone(&self.agy_summaries_clock);
-        #[cfg(all(feature = "sqlite", test))]
-        let ttl = self
-            .options
-            .agy_summaries_cache_ttl_override
-            .unwrap_or(crate::server::AGY_SUMMARIES_CACHE_TTL);
-        #[cfg(all(feature = "sqlite", not(test)))]
+        #[cfg(feature = "sqlite")]
         let ttl = crate::server::AGY_SUMMARIES_CACHE_TTL;
 
         let outcome = tokio::task::spawn_blocking(move || -> Result<UsageSummary, CoreError> {

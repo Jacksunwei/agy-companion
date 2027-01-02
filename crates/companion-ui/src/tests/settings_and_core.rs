@@ -697,7 +697,6 @@ async fn get_usage_summary_caches_summaries_db_attribution_within_ttl_and_refres
     let server = isolated_ui_server_with(&tmp, cfg_path, |opts| {
         opts.agy_projects_dir = Some(projects_dir.clone());
         opts.agy_summaries_dbs = vec![summaries_db.clone()];
-        opts.agy_summaries_cache_ttl_override = Some(Duration::from_secs(60));
         opts.agy_summaries_clock_override = Some(clock.clone());
     });
 
@@ -731,9 +730,9 @@ async fn get_usage_summary_caches_summaries_db_attribution_within_ttl_and_refres
         .expect("cached query");
     assert!(second.by_project.iter().all(|r| r.key != "agy:proj-two"));
 
-    // 3. Advance FakeClock past the TTL so the real expiry check triggers deterministically
-    //    with zero wall-clock dependency or sleep.
-    clock.advance_awake(Duration::from_secs(60));
+    // 3. Advance FakeClock past the production TTL so the real expiry check triggers
+    //    deterministically with zero wall-clock dependency or sleep.
+    clock.advance_awake(crate::server::AGY_SUMMARIES_CACHE_TTL);
     let third = server
         .get_usage_summary(companion_core::UsageRange::Today)
         .await
